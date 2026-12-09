@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../models/qr_models.dart';
+import '../theme/qr_theme.dart';
 
-/// Kartu menu pelanggan berdesain *flat & crisp* (Orange, Black, & Grey tanpa glow).
+/// Kartu menu horizontal pada katalog pelanggan (`qr_client_web`).
 ///
-/// Menampilkan ikon visual hidangan, nama menu, deskripsi singkat, harga Rupiah,
-/// estimasi masak, label `HABIS` saat stok kosong, serta tombol `+ Tambah` atau
-/// stepper `- 1 +` saat sudah berada di keranjang.
+/// Menampilkan foto asli menu dari `imageUrl` (dengan placeholder minimalis
+/// bersih bila foto belum diunggah), nama menu, badge `HABIS`, kategori &
+/// durasi masak, harga Rupiah, serta tombol `+ Tambah` / stepper `[- qty +]`.
 class MenuItemCard extends StatelessWidget {
   const MenuItemCard({
     super.key,
@@ -23,123 +24,49 @@ class MenuItemCard extends StatelessWidget {
   final VoidCallback onIncrement;
   final VoidCallback onDecrement;
 
-  static const Color _primaryOrange = Color(0xFFF97316);
-
-  IconData _resolveMenuIcon() {
-    switch (menu.iconType) {
-      case 'poultry':
-        return Icons.dinner_dining_rounded;
-      case 'grill':
-        return Icons.outdoor_grill_rounded;
-      case 'wok':
-        return Icons.ramen_dining_rounded;
-      case 'soup':
-        return Icons.soup_kitchen_rounded;
-      case 'snack':
-        return Icons.tapas_rounded;
-      case 'coffee':
-        return Icons.coffee_rounded;
-      case 'tea':
-        return Icons.emoji_food_beverage_rounded;
-      case 'juice':
-        return Icons.local_bar_rounded;
-      default:
-        return Icons.restaurant_menu_rounded;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
     final available = menu.isAvailable;
+    final subtitle = menu.categoryPrepSubtitle;
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colorScheme.surface,
-        borderRadius: BorderRadius.circular(10),
+        color: QrAppPalette.darkSurface,
+        borderRadius: BorderRadius.circular(QrAppPalette.cardRadius),
         border: Border.all(
-          color: quantityInCart > 0 && available
-              ? _primaryOrange
-              : colorScheme.outline,
+          color: QrAppPalette.darkBorder,
           width: 1.0,
         ),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          // Visual ikon hidangan
           Opacity(
-            opacity: available ? 1.0 : 0.45,
-            child: Stack(
-              children: <Widget>[
-                Container(
-                  width: 68,
-                  height: 68,
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(color: colorScheme.outline),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    _resolveMenuIcon(),
-                    size: 30,
-                    color: available
-                        ? _primaryOrange
-                        : colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                Positioned(
-                  bottom: 4,
-                  left: 4,
-                  right: 4,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xCC0B0C0E)
-                          : const Color(0xE6FFFFFF),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '~${menu.prepMinutes} mnt',
-                      style: TextStyle(
-                        color: colorScheme.onSurfaceVariant,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            opacity: available ? 1.0 : 0.42,
+            child: _MenuPhotoThumbnail(imageUrl: menu.imageUrl),
           ),
           const SizedBox(width: 12),
-
-          // Detail menu + aksi keranjang
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Expanded(
                       child: Opacity(
-                        opacity: available ? 1.0 : 0.52,
+                        opacity: available ? 1.0 : 0.55,
                         child: Text(
                           menu.name,
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colorScheme.onSurface,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
-                            height: 1.2,
+                          style: const TextStyle(
+                            color: QrAppPalette.darkTextPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
                           ),
                         ),
                       ),
@@ -152,40 +79,41 @@ class MenuItemCard extends StatelessWidget {
                           vertical: 2.5,
                         ),
                         decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF7F1D1D)
-                              : const Color(0xFFFEE2E2),
+                          color: QrAppPalette.statusRedBg,
                           borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: const Color(0xFF7F1D1D),
+                          ),
                         ),
-                        child: Text(
+                        child: const Text(
                           'HABIS',
                           style: TextStyle(
-                            color: isDark
-                                ? const Color(0xFFFCA5A5)
-                                : const Color(0xFF991B1B),
-                            fontSize: 10.5,
+                            color: QrAppPalette.statusRedText,
+                            fontSize: 10,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: 0.4,
+                            letterSpacing: 0.5,
                           ),
                         ),
                       ),
                     ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                Opacity(
-                  opacity: available ? 1.0 : 0.48,
-                  child: Text(
-                    menu.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                      height: 1.35,
+                if (subtitle.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 3),
+                  Opacity(
+                    opacity: available ? 1.0 : 0.5,
+                    child: Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: QrAppPalette.darkTextSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 10),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
@@ -195,98 +123,67 @@ class MenuItemCard extends StatelessWidget {
                         opacity: available ? 1.0 : 0.5,
                         child: Text(
                           formatRupiah(menu.price),
-                          style: TextStyle(
-                            color: colorScheme.onSurface,
-                            fontSize: 14.5,
+                          style: const TextStyle(
+                            color: QrAppPalette.darkTextPrimary,
+                            fontSize: 15,
                             fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
                           ),
                         ),
                       ),
                     ),
                     if (!available)
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
+                        height: 32,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(7),
-                          border: Border.all(color: colorScheme.outline),
+                          color: QrAppPalette.darkElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: QrAppPalette.darkBorder),
                         ),
-                        child: Text(
+                        alignment: Alignment.center,
+                        child: const Text(
                           'Stok Habis',
                           style: TextStyle(
-                            color: colorScheme.onSurfaceVariant,
-                            fontSize: 11.5,
+                            color: QrAppPalette.darkTextSecondary,
+                            fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       )
                     else if (quantityInCart <= 0)
                       SizedBox(
-                        height: 33,
-                        child: ElevatedButton.icon(
+                        height: 32,
+                        child: ElevatedButton(
                           key: ValueKey<String>('add_menu_${menu.id}'),
                           onPressed: onAdd,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: _primaryOrange,
+                            backgroundColor: QrAppPalette.primaryOrange,
                             foregroundColor: Colors.white,
                             elevation: 0,
                             shadowColor: Colors.transparent,
-                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            padding: const EdgeInsets.symmetric(horizontal: 13),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(7),
+                              borderRadius: BorderRadius.circular(8),
                             ),
                           ),
-                          icon: const Icon(Icons.add_rounded, size: 16),
-                          label: const Text(
-                            'Tambah',
+                          child: const Text(
+                            '+ Tambah',
                             style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
                       )
                     else
-                      Container(
-                        height: 33,
-                        decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(7),
-                          border: Border.all(color: _primaryOrange),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            _StepperIconButton(
-                              key: ValueKey<String>('dec_menu_${menu.id}'),
-                              icon: Icons.remove_rounded,
-                              onTap: onDecrement,
-                            ),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(minWidth: 26),
-                              child: Text(
-                                '$quantityInCart',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: colorScheme.onSurface,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                            _StepperIconButton(
-                              key: ValueKey<String>('inc_menu_${menu.id}'),
-                              icon: Icons.add_rounded,
-                              onTap: onIncrement,
-                              accent: true,
-                            ),
-                          ],
-                        ),
+                      QrQuantityStepper(
+                        menuId: menu.id,
+                        quantity: quantityInCart,
+                        onDecrement: onDecrement,
+                        onIncrement: onIncrement,
                       ),
                   ],
                 ),
@@ -299,32 +196,129 @@ class MenuItemCard extends StatelessWidget {
   }
 }
 
-class _StepperIconButton extends StatelessWidget {
-  const _StepperIconButton({
+/// Stepper kuantitas oranye `[-  qty  +]` yang digunakan di Katalog & Keranjang.
+class QrQuantityStepper extends StatelessWidget {
+  const QrQuantityStepper({
     super.key,
-    required this.icon,
-    required this.onTap,
-    this.accent = false,
+    required this.menuId,
+    required this.quantity,
+    required this.onDecrement,
+    required this.onIncrement,
   });
 
-  final IconData icon;
-  final VoidCallback onTap;
-  final bool accent;
+  final String menuId;
+  final int quantity;
+  final VoidCallback onDecrement;
+  final VoidCallback onIncrement;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: SizedBox(
-        width: 31,
-        height: 31,
-        child: Icon(
-          icon,
-          size: 16,
-          color: accent ? const Color(0xFFF97316) : colorScheme.onSurface,
+    return Container(
+      height: 32,
+      decoration: BoxDecoration(
+        color: QrAppPalette.primaryOrangeSoftBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: QrAppPalette.primaryOrange,
+          width: 1.0,
         ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: ValueKey<String>('dec_menu_$menuId'),
+              onTap: onDecrement,
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(7),
+              ),
+              child: const SizedBox(
+                width: 30,
+                height: 30,
+                child: Icon(
+                  Icons.remove_rounded,
+                  size: 16,
+                  color: QrAppPalette.primaryOrange,
+                ),
+              ),
+            ),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 24),
+            child: Text(
+              '$quantity',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          Material(
+            color: QrAppPalette.primaryOrange,
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(7),
+            ),
+            child: InkWell(
+              key: ValueKey<String>('inc_menu_$menuId'),
+              onTap: onIncrement,
+              borderRadius: const BorderRadius.horizontal(
+                right: Radius.circular(7),
+              ),
+              child: const SizedBox(
+                width: 30,
+                height: 30,
+                child: Icon(
+                  Icons.add_rounded,
+                  size: 16,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MenuPhotoThumbnail extends StatelessWidget {
+  const _MenuPhotoThumbnail({this.imageUrl});
+
+  final String? imageUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    const placeholder = Center(
+      child: Icon(
+        Icons.restaurant_menu_rounded,
+        size: 26,
+        color: QrAppPalette.darkTextSecondary,
+      ),
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 76,
+        height: 76,
+        decoration: BoxDecoration(
+          color: QrAppPalette.darkElevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: QrAppPalette.darkBorder),
+        ),
+        child: imageUrl != null && imageUrl!.trim().isNotEmpty
+            ? Image.network(
+                imageUrl!,
+                width: 76,
+                height: 76,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => placeholder,
+              )
+            : placeholder,
       ),
     );
   }

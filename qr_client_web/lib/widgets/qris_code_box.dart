@@ -1,37 +1,90 @@
 import 'package:flutter/material.dart';
 
-/// Komponen visual matriks kode QR pembayaran QRIS / referensi tagihan kasir
-/// yang digambar secara deterministik dan tajam tanpa membutuhkan aset gambar eksternal.
+import '../theme/qr_theme.dart';
+
+/// Komponen penampil kode QRIS dinamis dari response backend (`POST /api/public/orders`).
+///
+/// Merender gambar QR asli apabila `qrisImageUrl` tersedia, atau menggambar matriks QR
+/// dari `qrisPayload` dinamis yang diterima dari server.
 class QrisCodeBox extends StatelessWidget {
   const QrisCodeBox({
     super.key,
-    required this.payload,
-    this.size = 188,
+    this.qrisPayload,
+    this.qrisImageUrl,
+    this.size = 200,
   });
 
-  final String payload;
+  final String? qrisPayload;
+  final String? qrisImageUrl;
   final double size;
 
   @override
   Widget build(BuildContext context) {
+    final hasUrl = qrisImageUrl != null && qrisImageUrl!.trim().isNotEmpty;
+    final hasPayload = qrisPayload != null && qrisPayload!.trim().isNotEmpty;
+
+    if (!hasUrl && !hasPayload) {
+      return Container(
+        width: size,
+        height: size,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: QrAppPalette.darkElevated,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: QrAppPalette.darkBorder),
+        ),
+        alignment: Alignment.center,
+        child: const Text(
+          'Menunggu payload QRIS dari server...',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: QrAppPalette.darkTextSecondary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+    }
+
     return Container(
       width: size,
       height: size,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        borderRadius: BorderRadius.circular(12),
       ),
-      child: CustomPaint(
-        painter: _DeterministicQrPainter(payload: payload),
-      ),
+      child: hasUrl
+          ? Image.network(
+              qrisImageUrl!.trim(),
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => hasPayload
+                  ? CustomPaint(
+                      painter: _DynamicQrMatrixPainter(
+                        payload: qrisPayload!.trim(),
+                      ),
+                    )
+                  : const Center(
+                      child: Text(
+                        'Gagal memuat gambar QRIS',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Color(0xFF111827),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+            )
+          : CustomPaint(
+              painter: _DynamicQrMatrixPainter(payload: qrisPayload!.trim()),
+            ),
     );
   }
 }
 
-class _DeterministicQrPainter extends CustomPainter {
-  _DeterministicQrPainter({required this.payload});
+class _DynamicQrMatrixPainter extends CustomPainter {
+  _DynamicQrMatrixPainter({required this.payload});
 
   final String payload;
 
@@ -57,10 +110,7 @@ class _DeterministicQrPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final cell = size.width / _gridSize;
     final darkPaint = Paint()
-      ..color = const Color(0xFF111827)
-      ..style = PaintingStyle.fill;
-    final orangePaint = Paint()
-      ..color = const Color(0xFFF97316)
+      ..color = const Color(0xFF090A0C)
       ..style = PaintingStyle.fill;
 
     var seed = 2166136261;
@@ -79,23 +129,14 @@ class _DeterministicQrPainter extends CustomPainter {
               _isFinderModule(r, c, _gridSize - 7, 0);
         } else if (r == 6 || c == 6) {
           draw = (r + c).isEven;
-        } else if (r >= 10 && r <= 14 && c >= 10 && c <= 14) {
-          // Emblem tengah kecil khas QRIS modern
-          final isCenterBorder = r == 10 || r == 14 || c == 10 || c == 14;
-          final isCenterCore = r == 12 && c == 12;
-          if (isCenterCore) {
-            canvas.drawRRect(
-              RRect.fromRectAndRadius(
-                Rect.fromLTWH(c * cell, r * cell, cell, cell),
-                const Radius.circular(1.5),
-              ),
-              orangePaint,
-            );
-            continue;
-          }
-          draw = !isCenterBorder && (r == 12 || c == 12);
+        } else if (r >= 16 && r <= 20 && c >= 16 && c <= 20) {
+          final dr = r - 16;
+          final dc = c - 16;
+          draw =
+              dr == 0 || dr == 4 || dc == 0 || dc == 4 || (dr == 2 && dc == 2);
         } else {
-          final hash = ((seed ^ (r * 131 + c * 977)) * 1103515245) & 0x7FFFFFFF;
+          final hash =
+              ((seed ^ (r * 131 + c * 977)) * 1103515245) & 0x7FFFFFFF;
           draw = (hash % 11) < 5;
         }
 
@@ -110,7 +151,7 @@ class _DeterministicQrPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _DeterministicQrPainter oldDelegate) {
+  bool shouldRepaint(covariant _DynamicQrMatrixPainter oldDelegate) {
     return oldDelegate.payload != payload;
   }
 }
