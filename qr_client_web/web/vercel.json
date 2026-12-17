@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/((?!assets/|canvaskit/|icons/|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

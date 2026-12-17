@@ -1,0 +1,10 @@
+{
+  "buildCommand": "",
+  "outputDirectory": "qr_web_dist",
+  "rewrites": [
+    {
+      "source": "/((?!assets/|canvaskit/|icons/|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
