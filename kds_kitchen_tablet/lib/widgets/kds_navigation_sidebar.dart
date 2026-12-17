@@ -10,40 +10,43 @@ import '../main.dart';
 /// 2. Kendali Stok Menu
 /// 3. Riwayat Pesanan Selesai
 /// 4. Profil Usaha
-/// Di bagian bawah terdapat pengaturan Notifikasi Suara, Mode Tampilan, dan
-/// tombol Kunci Layar (Ganti Shift PIN).
+/// Di bagian bawah terdapat pengaturan Notifikasi Suara dan Mode Tampilan.
 class KdsNavigationSidebar extends StatelessWidget {
   const KdsNavigationSidebar({
     super.key,
     required this.cafeName,
     required this.storeCode,
     required this.activeTicketsCount,
+    this.activePortionsCount = 0,
+    this.isAllDaySummaryOpen = false,
     this.totalMenusCount = 0,
     required this.outOfStockCount,
     required this.completedOrdersCount,
     required this.soundEnabled,
     required this.onSelectBoard,
+    this.onToggleAllDaySummary,
     required this.onOpenStockControl,
     required this.onOpenCompletedHistory,
     required this.onOpenCafeProfile,
     required this.onToggleSound,
-    required this.onLockShift,
   });
 
   final String cafeName;
   final String storeCode;
   final int activeTicketsCount;
+  final int activePortionsCount;
+  final bool isAllDaySummaryOpen;
   final int totalMenusCount;
   final int outOfStockCount;
   final int completedOrdersCount;
   final bool soundEnabled;
 
   final VoidCallback onSelectBoard;
+  final VoidCallback? onToggleAllDaySummary;
   final VoidCallback onOpenStockControl;
   final VoidCallback onOpenCompletedHistory;
   final VoidCallback onOpenCafeProfile;
   final VoidCallback onToggleSound;
-  final VoidCallback onLockShift;
 
   static const Color _primaryOrange = Color(0xFFF97316);
   static const String _logoAssetPath = 'assets/images/logo_kitchen_synch.png';
@@ -243,6 +246,16 @@ class KdsNavigationSidebar extends StatelessWidget {
                       badgeText: '$activeTicketsCount',
                       onTap: onSelectBoard,
                     ),
+                    if (onToggleAllDaySummary != null) ...<Widget>[
+                      const SizedBox(height: 4),
+                      _SidebarNavItem(
+                        icon: Icons.summarize_outlined,
+                        label: 'Rekap Masak Aktif',
+                        active: isAllDaySummaryOpen,
+                        badgeText: '$activePortionsCount porsi',
+                        onTap: onToggleAllDaySummary!,
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     _SidebarNavItem(
                       icon: Icons.inventory_2_outlined,
@@ -422,33 +435,6 @@ class KdsNavigationSidebar extends StatelessWidget {
                             ],
                           );
                         },
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Tombol Kunci Layar (Ganti Shift PIN)
-                    SizedBox(
-                      height: 40,
-                      child: OutlinedButton.icon(
-                        onPressed: onLockShift,
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: cardSurface,
-                          foregroundColor: textPrimary,
-                          side: BorderSide(color: borderColor),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        icon: const Icon(
-                          Icons.lock_outline_rounded,
-                          size: 16,
-                          color: _primaryOrange,
-                        ),
-                        label: const Text('Kunci Layar (Ganti Shift PIN)'),
                       ),
                     ),
                   ],

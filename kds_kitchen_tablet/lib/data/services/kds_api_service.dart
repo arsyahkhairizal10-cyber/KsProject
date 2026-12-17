@@ -28,7 +28,7 @@ class KdsApiService {
         enableNetwork = enableNetwork ??
             const bool.fromEnvironment(
               'KDS_ENABLE_NETWORK',
-              defaultValue: false,
+              defaultValue: true,
             ),
         _httpClient = httpClient ?? http.Client(),
         _ownsHttpClient = httpClient == null;
@@ -55,8 +55,101 @@ class KdsApiService {
   List<KitchenStationOption> get stationOptions =>
       List<KitchenStationOption>.unmodifiable(_stations);
 
-  /// 1. `POST /api/auth/device-login`
-  /// Mengautentikasi perangkat KDS dan menyimpan `token`, `tenant_id`, dan `store_code`.
+  /// 1a. `POST /api/auth/register`
+  /// Registrasi bisnis/perusahaan F&B baru secara lengkap (Multi-Tenant SaaS).
+  Future<OutletActivationResult> registerBusiness({
+    required String outletName,
+    required String businessType,
+    required String ownerName,
+    required String email,
+    required String password,
+    required String phone,
+    required String city,
+    required String address,
+    required String pinCode,
+    required List<Map<String, dynamic>> stations,
+    required int initialTableCount,
+  }) async {
+    if (!enableNetwork) {
+      throw Exception('Koneksi jaringan sedang dinonaktifkan.');
+    }
+    final uri = Uri.parse('$baseUrl/auth/register');
+    final response = await _httpClient
+        .post(
+          uri,
+          headers: const <String, String>{
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'outlet_name': outletName.trim(),
+            'business_type': businessType.trim(),
+            'owner_name': ownerName.trim(),
+            'email': email.trim(),
+            'password': password,
+            'phone': phone.trim(),
+            'city': city.trim(),
+            'address': address.trim(),
+            'pin_code': pinCode.trim(),
+            'stations': stations,
+            'initial_table_count': initialTableCount,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final decoded = _safeJsonDecode(response.body);
+    if (response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        decoded is Map<String, dynamic>) {
+      return _parseAndPersistAuthResponse(decoded, fallbackInput: outletName);
+    }
+
+    final msg = decoded is Map<String, dynamic>
+        ? (decoded['message'] ?? 'Registrasi bisnis gagal.').toString()
+        : 'Registrasi bisnis gagal (${response.statusCode}).';
+    throw Exception(msg);
+  }
+
+  /// 1b. `POST /api/auth/login`
+  /// Login akun bisnis menggunakan Email & Password.
+  Future<OutletActivationResult> loginBusiness({
+    required String email,
+    required String password,
+  }) async {
+    if (!enableNetwork) {
+      throw Exception('Koneksi jaringan sedang dinonaktifkan.');
+    }
+    final uri = Uri.parse('$baseUrl/auth/login');
+    final response = await _httpClient
+        .post(
+          uri,
+          headers: const <String, String>{
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'email': email.trim(),
+            'password': password,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+
+    final decoded = _safeJsonDecode(response.body);
+    if (response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        decoded is Map<String, dynamic>) {
+      return _parseAndPersistAuthResponse(decoded, fallbackInput: email);
+    }
+
+    final msg = decoded is Map<String, dynamic>
+        ? (decoded['message'] ?? 'Email bisnis atau password tidak cocok.')
+            .toString()
+        : 'Login gagal (${response.statusCode}).';
+    throw Exception(msg);
+  }
+
+  /// 1c. `POST /api/auth/device-login`
+  /// Mengautentikasi perangkat KDS dengan Kode Toko/Email & PIN 4 digit staf.
   Future<OutletActivationResult> activateOutlet(
     String storeCodeOrEmail,
     String pin,
@@ -64,82 +157,37 @@ class KdsApiService {
     final trimmedInput = storeCodeOrEmail.trim();
 
     if (enableNetwork) {
-      try {
-        final uri = Uri.parse('$baseUrl/auth/device-login');
-        final response = await _httpClient
-            .post(
-              uri,
-              headers: ApiConfig.authHeaders(),
-              body: jsonEncode(<String, dynamic>{
-                'storeCodeOrEmail': trimmedInput,
-                'pin': pin.trim(),
-              }),
-            )
-            .timeout(_requestTimeout);
+      final uri = Uri.parse('$baseUrl/auth/device-login');
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: ApiConfig.authHeaders(),
+            body: jsonEncode(<String, dynamic>{
+              'storeCodeOrEmail': trimmedInput,
+              'pin': pin.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
 
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          final decoded = _safeJsonDecode(response.body);
-          final data = (decoded is Map<String, dynamic> &&
-                  decoded['data'] is Map<String, dynamic>)
-              ? decoded['data'] as Map<String, dynamic>
-              : (decoded is Map<String, dynamic>
-                  ? decoded
-                  : <String, dynamic>{});
-
-          final outlet = data['outlet'] is Map<String, dynamic>
-              ? data['outlet'] as Map<String, dynamic>
-              : data;
-
-          final storeCode = (outlet['store_code'] ??
-                  outlet['storeCode'] ??
-                  _resolveStoreCode(trimmedInput))
-              .toString();
-          final tenantId = (data['tenant_id'] ??
-                  data['tenantId'] ??
-                  outlet['tenant_id'] ??
-                  outlet['id'] ??
-                  'tenant-${storeCode.toLowerCase()}')
-              .toString();
-          final cafeName = (outlet['cafe_name'] ??
-                  outlet['cafeName'] ??
-                  outlet['name'] ??
-                  _resolveCafeName(trimmedInput))
-              .toString();
-          final cafeEmail = (outlet['email'] ??
-                  outlet['cafeEmail'] ??
-                  _resolveEmail(trimmedInput))
-              .toString();
-          final cafeAddress =
-              (outlet['address'] ?? outlet['cafeAddress'] ?? '').toString();
-          final token = (data['token'] ?? data['accessToken'] ?? '').toString();
-
-          final rawStations = _extractList(data, const <String>['stations']);
-          _stations = _parseStationOptions(rawStations);
-
-          _isServerReachable = true;
-          await ApiConfig.saveAuthSession(
-            token: token,
-            tenantId: tenantId,
-            storeCode: storeCode,
-          );
-
-          return OutletActivationResult(
-            tenantId: tenantId,
-            storeCode: storeCode,
-            cafeName: cafeName,
-            cafeEmail: cafeEmail,
-            cafeAddress: cafeAddress,
-            token: token,
-            stations: stationOptions,
-            isServerVerified: true,
-          );
-        }
-      } catch (_) {
-        _isServerReachable = false;
+      final decoded = _safeJsonDecode(response.body);
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          decoded is Map<String, dynamic>) {
+        return _parseAndPersistAuthResponse(
+          decoded,
+          fallbackInput: trimmedInput,
+        );
       }
+
+      final msg = decoded is Map<String, dynamic>
+          ? (decoded['message'] ??
+                  'Kode toko atau PIN 4 digit tidak valid.')
+              .toString()
+          : 'Aktivasi gagal (${response.statusCode}).';
+      throw Exception(msg);
     }
 
-    // Saat server offline, bentuk sesi lokal murni dari input pengguna tanpa profil bawaan palsu.
+    // Mode pengujian lokal non-jaringan (unit test offline)
     final cafeName = _resolveCafeName(trimmedInput);
     final storeCode = _resolveStoreCode(trimmedInput);
     final email = _resolveEmail(trimmedInput);
@@ -161,6 +209,64 @@ class KdsApiService {
       token: offlineToken,
       stations: stationOptions,
       isServerVerified: false,
+    );
+  }
+
+  Future<OutletActivationResult> _parseAndPersistAuthResponse(
+    Map<String, dynamic> decoded, {
+    required String fallbackInput,
+  }) async {
+    final data = decoded['data'] is Map<String, dynamic>
+        ? decoded['data'] as Map<String, dynamic>
+        : decoded;
+
+    final outlet = data['outlet'] is Map<String, dynamic>
+        ? data['outlet'] as Map<String, dynamic>
+        : data;
+
+    final storeCode = (outlet['store_code'] ??
+            outlet['storeCode'] ??
+            _resolveStoreCode(fallbackInput))
+        .toString();
+    final tenantId = (data['tenant_id'] ??
+            data['tenantId'] ??
+            outlet['tenant_id'] ??
+            outlet['id'] ??
+            'tenant-${storeCode.toLowerCase()}')
+        .toString();
+    final cafeName = (outlet['outlet_name'] ??
+            outlet['cafe_name'] ??
+            outlet['cafeName'] ??
+            outlet['name'] ??
+            _resolveCafeName(fallbackInput))
+        .toString();
+    final cafeEmail = (outlet['email'] ??
+            outlet['cafeEmail'] ??
+            _resolveEmail(fallbackInput))
+        .toString();
+    final cafeAddress =
+        (outlet['address'] ?? outlet['cafeAddress'] ?? '').toString();
+    final token = (data['token'] ?? data['accessToken'] ?? '').toString();
+
+    final rawStations = _extractList(data, const <String>['stations']);
+    _stations = _parseStationOptions(rawStations);
+
+    _isServerReachable = true;
+    await ApiConfig.saveAuthSession(
+      token: token,
+      tenantId: tenantId,
+      storeCode: storeCode,
+    );
+
+    return OutletActivationResult(
+      tenantId: tenantId,
+      storeCode: storeCode,
+      cafeName: cafeName,
+      cafeEmail: cafeEmail,
+      cafeAddress: cafeAddress,
+      token: token,
+      stations: stationOptions,
+      isServerVerified: true,
     );
   }
 

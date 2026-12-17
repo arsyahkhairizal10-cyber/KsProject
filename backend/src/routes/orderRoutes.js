@@ -2,9 +2,12 @@ const express = require('express');
 
 const {
   resolveTenantId,
+  filterOrderForKds,
   formatOrderPayload,
   fetchOrderWithItems,
 } = require('../utils/orderMapper');
+const { computeStationLoadSnapshot } = require('../services/balancingEngine');
+const { scheduleBarAutoComplete } = require('../services/orderSettlement');
 
 const ALLOWED_ORDER_STATUSES = new Set([
   'PENDING_PAYMENT',
@@ -12,6 +15,7 @@ const ALLOWED_ORDER_STATUSES = new Set([
   'COOKING',
   'READY',
   'COMPLETED',
+  'CANCELLED',
 ]);
 
 function normalizeOrderStatus(raw) {
@@ -19,6 +23,7 @@ function normalizeOrderStatus(raw) {
   if (upper === 'WAITING') return 'QUEUED';
   if (upper === 'IN_PROGRESS' || upper === 'PREPARING') return 'COOKING';
   if (upper === 'DONE' || upper === 'SERVED') return 'COMPLETED';
+  if (upper === 'VOID' || upper === 'CANCELED') return 'CANCELLED';
   return upper;
 }
 
@@ -59,7 +64,7 @@ function createOrderRoutes({ db, socketManager }) {
             SELECT 1 FROM order_items oi_f
             LEFT JOIN stations st_f ON st_f.id = oi_f.station_id
             WHERE oi_f.order_id = o.id
-              AND (oi_f.station_id::text = $${params.length} OR st_f.code = $${params.length})
+              AND (oi_f.station_id::text = $${params.length} OR st_f.code::text = $${params.length})
           )`
         );
       }
@@ -82,9 +87,10 @@ function createOrderRoutes({ db, socketManager }) {
 
       const orderIds = orderRows.map((o) => o.id);
       const itemsRes = await db.query(
-        `SELECT oi.*, s.code AS station_code, s.name AS station_name
+        `SELECT oi.*, s.code AS station_code, s.name AS station_name, m.category AS menu_category
          FROM order_items oi
          LEFT JOIN stations s ON s.id = oi.station_id
+         LEFT JOIN menus m ON m.id = oi.menu_id
          WHERE oi.order_id = ANY($1::uuid[])
          ORDER BY oi.id ASC`,
         [orderIds]
@@ -97,9 +103,14 @@ function createOrderRoutes({ db, socketManager }) {
         itemsByOrder.set(item.order_id, list);
       }
 
-      const payload = orderRows.map((row) =>
+      const isKdsEndpoint = req.baseUrl.includes('/kds');
+      let payload = orderRows.map((row) =>
         formatOrderPayload(row, itemsByOrder.get(row.id) || [])
       );
+      if (isKdsEndpoint) {
+        // KDS Dapur hanya menampilkan item makanan (tanpa Minuman / Stasiun Bar)
+        payload = payload.map(filterOrderForKds).filter(Boolean);
+      }
 
       return res.json(payload);
     } catch (err) {
@@ -120,7 +131,7 @@ function createOrderRoutes({ db, socketManager }) {
         return res.status(400).json({
           error: 'INVALID_STATUS',
           message:
-            'Status harus berupa PENDING_PAYMENT, QUEUED, COOKING, READY, atau COMPLETED.',
+            'Status harus berupa PENDING_PAYMENT, QUEUED, COOKING, READY, COMPLETED, atau CANCELLED.',
         });
       }
 
@@ -132,26 +143,41 @@ function createOrderRoutes({ db, socketManager }) {
         });
       }
 
-      const nextPaymentStatus =
-        nextStatus !== 'PENDING_PAYMENT' ? 'PAID' : existing.payment_status;
+      const hasKitchenFoodItems = filterOrderForKds(existing) !== null;
+      const orderSource = String(existing.order_source || 'QR').toUpperCase();
+      let effectiveStatus = nextStatus;
+      let nextPaymentStatus = existing.payment_status;
+
+      if (nextStatus === 'CANCELLED') {
+        nextPaymentStatus = 'CANCELLED';
+      } else if (nextStatus !== 'PENDING_PAYMENT') {
+        nextPaymentStatus = 'PAID';
+        // Pesanan khusus Minuman / Stasiun Bar tidak pernah masuk KDS Dapur:
+        // - Sumber POS Manual -> langsung COMPLETED (0 klik tambahan kasir saat ramai).
+        // - Sumber QR Meja -> COOKING ("Sedang Disiapkan di Bar") lalu auto-complete sesuai estimasi.
+        if (nextStatus === 'QUEUED' && !hasKitchenFoodItems) {
+          effectiveStatus = orderSource === 'POS' ? 'COMPLETED' : 'COOKING';
+        }
+      }
 
       await db.query(
         `UPDATE orders
          SET status = $1,
-             payment_status = $2,
+             payment_status = $2::varchar,
+             payment_settled_at = CASE WHEN $2::varchar = 'PAID' AND payment_settled_at IS NULL THEN NOW() ELSE payment_settled_at END,
              updated_at = NOW()
          WHERE id = $3`,
-        [nextStatus, nextPaymentStatus, existing.id]
+        [effectiveStatus, nextPaymentStatus, existing.id]
       );
 
-      if (nextStatus === 'COMPLETED' || nextStatus === 'READY') {
+      if (effectiveStatus === 'COMPLETED' || effectiveStatus === 'READY') {
         await db.query(
           `UPDATE order_items
            SET is_completed = TRUE, status = 'COMPLETED'
            WHERE order_id = $1`,
           [existing.id]
         );
-      } else if (nextStatus === 'COOKING') {
+      } else if (effectiveStatus === 'COOKING') {
         await db.query(
           `UPDATE order_items
            SET status = 'COOKING'
@@ -162,7 +188,9 @@ function createOrderRoutes({ db, socketManager }) {
 
       const updated = await fetchOrderWithItems(db, existing.id);
       const newlyQueuedForKds =
-        existing.status === 'PENDING_PAYMENT' && nextStatus === 'QUEUED';
+        existing.status === 'PENDING_PAYMENT' &&
+        effectiveStatus === 'QUEUED' &&
+        hasKitchenFoodItems;
 
       socketManager.emitOrderStatusUpdated(
         updated.tenant_id,
@@ -171,7 +199,31 @@ function createOrderRoutes({ db, socketManager }) {
         { notifyNewKdsTicket: newlyQueuedForKds }
       );
 
-      return res.json(updated);
+      if (
+        existing.status === 'PENDING_PAYMENT' &&
+        !hasKitchenFoodItems &&
+        orderSource === 'QR' &&
+        effectiveStatus === 'COOKING'
+      ) {
+        scheduleBarAutoComplete({ db, socketManager, order: updated });
+      }
+
+      if (typeof socketManager.emitStationLoadUpdated === 'function') {
+        try {
+          const loadSnapshot = await computeStationLoadSnapshot(
+            db,
+            updated.tenant_id
+          );
+          socketManager.emitStationLoadUpdated(updated.tenant_id, loadSnapshot);
+        } catch (_) {
+          // Abaikan bila snapshot beban stasiun gagal dihitung sementara.
+        }
+      }
+
+      const responsePayload = req.baseUrl.includes('/kds')
+        ? filterOrderForKds(updated) || updated
+        : updated;
+      return res.json(responsePayload);
     } catch (err) {
       return next(err);
     }
@@ -224,7 +276,22 @@ function createOrderRoutes({ db, socketManager }) {
         updated
       );
 
-      return res.json(updated);
+      if (typeof socketManager.emitStationLoadUpdated === 'function') {
+        try {
+          const loadSnapshot = await computeStationLoadSnapshot(
+            db,
+            updated.tenant_id
+          );
+          socketManager.emitStationLoadUpdated(updated.tenant_id, loadSnapshot);
+        } catch (_) {
+          // Abaikan bila snapshot beban stasiun gagal dihitung sementara.
+        }
+      }
+
+      const responsePayload = req.baseUrl.includes('/kds')
+        ? filterOrderForKds(updated) || updated
+        : updated;
+      return res.json(responsePayload);
     } catch (err) {
       return next(err);
     }

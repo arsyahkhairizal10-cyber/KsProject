@@ -1,27 +1,36 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/pos_models.dart';
 import '../services/pos_api_service.dart';
+import '../services/pos_session_store.dart';
+import '../services/pos_sound_service.dart';
 import '../theme/pos_theme.dart';
+import '../utils/qris_generator.dart';
 import '../widgets/pos_icon_rail.dart';
 import '../widgets/pos_qr_box.dart';
+import '../widgets/slide_to_confirm.dart';
+import 'pos_auth_screen.dart';
+import 'pos_business_settings_screen.dart';
 
-/// Aplikasi lengkap **KITCHEN SYNCH — POS & Admin** (5 Layar sesuai desain Figma).
+/// Aplikasi lengkap **KITCHEN SYNCH — Cloud POS & Admin** (5 Layar + Backoffice).
 ///
 /// Tata letak `Row` (`flex-direction: row`), latar `#0B0C0E`, Icon Rail kiri `72px`,
-/// terhubung ke `backend/` REST API & Socket.IO real-time.
+/// multi-tenant SaaS terhubung penuh ke `backend/` REST API & Socket.IO real-time.
 class PosShellScreen extends StatefulWidget {
   const PosShellScreen({
     super.key,
     this.apiService,
-    this.tenantId = '11111111-1111-4111-8111-111111118616',
-    this.storeCode = 'KS-8616',
-    this.outletName = 'Tellcome',
+    this.session,
+    this.tenantId = '',
+    this.storeCode = '',
+    this.outletName = 'Outlet',
   });
 
   final PosApiService? apiService;
+  final PosOutletSession? session;
   final String tenantId;
   final String storeCode;
   final String outletName;
@@ -33,10 +42,19 @@ class PosShellScreen extends StatefulWidget {
 class _PosShellScreenState extends State<PosShellScreen> {
   late final PosApiService _api;
   late final bool _ownsApi;
+  late PosOutletSession _session;
+
+  String get _tenantId => _session.tenantId;
+  String get _storeCode => _session.storeCode;
+  String get _outletName => _session.outletName;
 
   StreamSubscription<PosOrder>? _orderCreatedSub;
   StreamSubscription<PosOrder>? _orderUpdatedSub;
   StreamSubscription<Map<String, dynamic>>? _stockSub;
+  StreamSubscription<Map<String, dynamic>>? _stationLoadSub;
+
+  int _kitchenWaitMinutes = 0;
+  int _activeKitchenOrders = 0;
 
   PosNavTab _activeTab = PosNavTab.cashier;
 
@@ -45,25 +63,33 @@ class _PosShellScreenState extends State<PosShellScreen> {
   String _posSearchQuery = '';
   String _posCategory = 'Semua';
   bool _isDineIn = true;
-  String _selectedTableOption = 'Meja 04 • Kapasitas 4 Orang';
+  String? _selectedTableOption;
   String _paymentMethod = 'TUNAI'; // TUNAI | QRIS
   bool _isSubmittingPos = false;
+  bool _isInitialLoading = false;
 
   // === State Layar 3: Admin Manajemen Menu & Stasiun ===
   final TextEditingController _adminSearchCtrl = TextEditingController();
   String _adminSearchQuery = '';
   String _adminStationFilter = 'Semua Stasiun';
 
-  // === State Layar 5: Laporan Penjualan ===
-  String _selectedDateRange = 'Hari Ini • 8 Des 2026';
+  // === State Layar 4: Manajemen Meja & QR ===
+  String _qrClientBaseUrl = 'http://localhost:8083';
 
-  late List<PosMenu> _menus;
-  late Map<String, PosCartItem> _cart;
-  late List<PosOrder> _pendingQrOrders;
-  late List<PosTableQr> _tables;
-  late List<PosOrder> _completedOrders;
+  // === State Layar 5: Laporan Penjualan Harian ===
+  DateTime _selectedReportDate = DateTime.now();
 
-  int _orderCounter = 2039;
+  List<PosMenu> _menus = <PosMenu>[];
+  final Map<String, PosCartItem> _cart = <String, PosCartItem>{};
+  List<PosOrder> _pendingQrOrders = <PosOrder>[];
+  List<PosOrder> _activeOrders = <PosOrder>[];
+  List<PosTableQr> _tables = <PosTableQr>[];
+  List<PosStation> _stations = <PosStation>[];
+  List<PosOrder> _completedOrders = <PosOrder>[];
+
+  final PosSoundService _soundService = const PosSoundService();
+  PosOrder? _incomingOrderAlert;
+  bool _soundEnabled = true;
 
   static const List<String> _posCategories = <String>[
     'Semua',
@@ -72,74 +98,42 @@ class _PosShellScreenState extends State<PosShellScreen> {
     'Camilan',
   ];
 
-  static const List<String> _adminStationFilters = <String>[
-    'Semua Stasiun',
-    'ST-01 Wok',
-    'ST-02 Panggangan',
-    'ST-03 Minuman',
-  ];
+  List<String> get _adminStationFilters => <String>[
+        'Semua Stasiun',
+        ..._stations.map((s) => '${s.code} ${s.name}'.trim()),
+      ];
 
-  static const List<String> _tableDropdownOptions = <String>[
-    'Meja 01 • Kapasitas 4 Orang',
-    'Meja 02 • Kapasitas 4 Orang',
-    'Meja 03 • Kapasitas 4 Orang',
-    'Meja 04 • Kapasitas 4 Orang',
-    'Meja 05 • Kapasitas 6 Orang',
-    'Meja 06 • Kapasitas 4 Orang',
-  ];
+  List<String> get _tableDropdownOptions => _tables
+      .map((t) => '${t.tableLabel} • Kapasitas ${t.capacity} Orang')
+      .toList();
 
   @override
   void initState() {
     super.initState();
     _ownsApi = widget.apiService == null;
     _api = widget.apiService ?? PosApiService();
-
-    _menus = _initialMenus();
-    _cart = <String, PosCartItem>{
-      _menus[0].id: PosCartItem(
-        menu: _menus[0],
-        quantity: 2,
-        note: 'Pedas sedang',
-      ),
-      _menus[3].id: PosCartItem(
-        menu: _menus[3],
-        quantity: 1,
-        note: 'Less sugar',
-      ),
-    };
-    _pendingQrOrders = _initialPendingQrOrders();
-    _tables = _initialTables();
-    _completedOrders = _initialCompletedOrders();
+    _session = widget.session ??
+        PosOutletSession(
+          tenantId: widget.tenantId,
+          storeCode: widget.storeCode,
+          outletName: widget.outletName,
+        );
 
     _orderCreatedSub = _api.onOrderCreated.listen((PosOrder order) {
       if (!mounted) return;
-      setState(() {
-        if (order.isPendingVerification) {
-          _pendingQrOrders = <PosOrder>[
-            order,
-            ..._pendingQrOrders.where((o) => o.id != order.id),
-          ];
-        } else {
-          _completedOrders = <PosOrder>[
-            order,
-            ..._completedOrders.where((o) => o.id != order.id),
-          ];
-        }
-      });
+      if (order.isUnpaidQris) return;
+      _upsertOrderIntoBuckets(order, alertIfNew: true);
     });
 
     _orderUpdatedSub = _api.onOrderStatusUpdated.listen((PosOrder order) {
       if (!mounted) return;
-      setState(() {
-        if (!order.isPendingVerification) {
-          _pendingQrOrders =
-              _pendingQrOrders.where((o) => o.id != order.id).toList();
-          _completedOrders = <PosOrder>[
-            order,
-            ..._completedOrders.where((o) => o.id != order.id),
-          ];
-        }
-      });
+      if (order.isUnpaidQris) return;
+      final isFreshQrisPaid = order.isQris &&
+          order.orderSource.toUpperCase() == 'QR' &&
+          order.isActiveInProgress &&
+          !_activeOrders.any((o) => o.id == order.id) &&
+          !_completedOrders.any((o) => o.id == order.id);
+      _upsertOrderIntoBuckets(order, alertIfNew: isFreshQrisPaid);
     });
 
     _stockSub = _api.onMenuStockChanged.listen((Map<String, dynamic> ev) {
@@ -157,33 +151,108 @@ class _PosShellScreenState extends State<PosShellScreen> {
       });
     });
 
+    _stationLoadSub =
+        _api.onStationLoadUpdated.listen((Map<String, dynamic> ev) {
+      if (!mounted) return;
+      final wait = ev['estimated_wait_minutes'];
+      final active = ev['active_orders_count'];
+      setState(() {
+        _kitchenWaitMinutes =
+            wait is num ? wait.toInt() : int.tryParse('$wait') ?? 0;
+        _activeKitchenOrders =
+            active is num ? active.toInt() : int.tryParse('$active') ?? 0;
+      });
+    });
+
     _syncFromBackendIfEnabled();
   }
 
   Future<void> _syncFromBackendIfEnabled() async {
-    if (!_api.enableNetwork) return;
+    if (!_api.enableNetwork || _tenantId.isEmpty) return;
+    setState(() => _isInitialLoading = true);
     _api.connectRealtime(
-      tenantId: widget.tenantId,
-      storeCode: widget.storeCode,
+      tenantId: _tenantId,
+      storeCode: _storeCode,
     );
     final results = await Future.wait<dynamic>(<Future<dynamic>>[
-      _api.fetchMenus(widget.tenantId, widget.storeCode),
-      _api.fetchOrders(widget.tenantId, widget.storeCode),
+      _api.fetchMenus(_tenantId, _storeCode),
+      _api.fetchOrders(_tenantId, _storeCode),
+      _api.fetchStations(_tenantId, _storeCode),
+      _api.fetchTables(_tenantId, _storeCode),
     ]);
     if (!mounted) return;
     final remoteMenus = results[0] as List<PosMenu>;
     final remoteOrders = results[1] as List<PosOrder>;
+    final remoteStations = results[2] as List<PosStation>;
+    final remoteTables = results[3] as List<PosTableQr>;
     setState(() {
-      if (remoteMenus.isNotEmpty) {
-        _menus = remoteMenus;
+      _menus = remoteMenus;
+      _pendingQrOrders =
+          remoteOrders.where((o) => o.isPendingVerification).toList();
+      _activeOrders =
+          remoteOrders.where((o) => o.isActiveInProgress).toList();
+      _completedOrders =
+          remoteOrders.where((o) => o.isFinalizedForReport).toList();
+      _stations = remoteStations;
+      _tables = remoteTables;
+      if (_tables.isNotEmpty && _selectedTableOption == null) {
+        _selectedTableOption = _tableDropdownOptions.first;
       }
-      if (remoteOrders.isNotEmpty) {
-        _pendingQrOrders =
-            remoteOrders.where((o) => o.isPendingVerification).toList();
-        _completedOrders =
-            remoteOrders.where((o) => !o.isPendingVerification).toList();
+      _isInitialLoading = false;
+    });
+  }
+
+  /// Menempatkan order ke bucket yang tepat secara konsisten:
+  /// 1. `_pendingQrOrders`: QR Tunai belum dibayar (butuh verifikasi kasir)
+  /// 2. `_activeOrders`: Sudah lunas (termasuk QRIS Lunas Otomatis & Walk-In Makanan)
+  ///    yang masih diproses di Dapur / Bar (BELUM masuk Laporan Penjualan!)
+  /// 3. `_completedOrders`: Hanya order yang sudah SELESAI (COMPLETED) atau DIBATALKAN (CANCELLED).
+  void _upsertOrderIntoBuckets(PosOrder order, {bool alertIfNew = false}) {
+    if (!mounted || order.isUnpaidQris) return;
+
+    final wasKnownPending = _pendingQrOrders.any((o) => o.id == order.id);
+    final wasKnownActive = _activeOrders.any((o) => o.id == order.id);
+
+    setState(() {
+      _pendingQrOrders =
+          _pendingQrOrders.where((o) => o.id != order.id).toList();
+      _activeOrders = _activeOrders.where((o) => o.id != order.id).toList();
+      _completedOrders =
+          _completedOrders.where((o) => o.id != order.id).toList();
+
+      if (order.isPendingVerification) {
+        _pendingQrOrders = <PosOrder>[order, ..._pendingQrOrders];
+        if (alertIfNew && !wasKnownPending) {
+          _incomingOrderAlert = order;
+        }
+      } else if (order.isActiveInProgress) {
+        _activeOrders = <PosOrder>[order, ..._activeOrders];
+        if (alertIfNew && !wasKnownActive) {
+          _incomingOrderAlert = order;
+        }
+      } else if (order.isFinalizedForReport) {
+        _completedOrders = <PosOrder>[order, ..._completedOrders];
+        if (_incomingOrderAlert?.id == order.id) {
+          _incomingOrderAlert = null;
+        }
       }
     });
+
+    if (alertIfNew &&
+        ((order.isPendingVerification && !wasKnownPending) ||
+            (order.isActiveInProgress && !wasKnownActive))) {
+      if (_soundEnabled) {
+        _soundService.playIncomingOrderChime();
+      }
+    }
+  }
+
+  bool _isTableOccupiedLive(PosTableQr tb) {
+    final labelLower = tb.tableLabel.toLowerCase();
+    final hasLive = <PosOrder>[..._pendingQrOrders, ..._activeOrders].any(
+      (o) => o.tableLabel.toLowerCase().contains(labelLower),
+    );
+    return hasLive || tb.isOccupied;
   }
 
   @override
@@ -191,6 +260,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
     _orderCreatedSub?.cancel();
     _orderUpdatedSub?.cancel();
     _stockSub?.cancel();
+    _stationLoadSub?.cancel();
     _posSearchCtrl.dispose();
     _adminSearchCtrl.dispose();
     if (_ownsApi) {
@@ -198,234 +268,6 @@ class _PosShellScreenState extends State<PosShellScreen> {
     }
     super.dispose();
   }
-
-  List<PosMenu> _initialMenus() => const <PosMenu>[
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110001',
-          name: 'Nasi Goreng Spesial',
-          category: 'Makanan Utama',
-          price: 28000,
-          prepMinutes: 8,
-          stationCode: 'ST-01 Wok',
-          stationFullName: 'ST-01 Wok & Tumis',
-          isAvailable: true,
-        ),
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110002',
-          name: 'Iga Bakar Madu',
-          category: 'Makanan Utama',
-          price: 45000,
-          prepMinutes: 14,
-          stationCode: 'ST-02',
-          stationFullName: 'ST-02 Panggangan',
-          isAvailable: true,
-        ),
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110003',
-          name: 'Ayam Goreng Lengkuas',
-          category: 'Makanan Utama',
-          price: 32000,
-          prepMinutes: 12,
-          stationCode: 'ST-02',
-          stationFullName: 'ST-02 Panggangan',
-          isAvailable: false,
-        ),
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110004',
-          name: 'Es Kopi Susu Aren',
-          category: 'Minuman',
-          price: 18000,
-          prepMinutes: 4,
-          stationCode: 'ST-03',
-          stationFullName: 'ST-03 Minuman',
-          isAvailable: true,
-        ),
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110006',
-          name: 'Sate Maranggi Sapi',
-          category: 'Makanan Utama',
-          price: 38000,
-          prepMinutes: 12,
-          stationCode: 'ST-02',
-          stationFullName: 'ST-02 Panggangan',
-          isAvailable: true,
-        ),
-        PosMenu(
-          id: '51111111-1111-4111-8111-111111110005',
-          name: 'Tahu Tempe Mendoan',
-          category: 'Camilan',
-          price: 15000,
-          prepMinutes: 6,
-          stationCode: 'ST-01',
-          stationFullName: 'ST-01 Wok & Tumis',
-          isAvailable: true,
-        ),
-      ];
-
-  List<PosOrder> _initialPendingQrOrders() => <PosOrder>[
-        PosOrder(
-          id: 'qr-109',
-          orderNumber: '#QR-109',
-          customerName: 'Budi',
-          tableLabel: 'Meja 06',
-          paymentMethod: 'TUNAI',
-          paymentStatus: 'UNPAID',
-          status: 'PENDING_PAYMENT',
-          totalAmount: 92000,
-          elapsedDisplay: '01:45',
-          createdAt: DateTime(2026, 12, 8, 21, 50),
-          items: const <PosOrderItem>[
-            PosOrderItem(
-              id: 'i1',
-              menuName: 'Nasi Goreng Spesial',
-              quantity: 2,
-              lineTotal: 56000,
-            ),
-            PosOrderItem(
-              id: 'i2',
-              menuName: 'Es Kopi Susu Aren',
-              quantity: 2,
-              lineTotal: 36000,
-            ),
-          ],
-        ),
-        PosOrder(
-          id: 'qr-110',
-          orderNumber: '#QR-110',
-          customerName: 'Sinta',
-          tableLabel: 'Meja 02',
-          paymentMethod: 'TUNAI',
-          paymentStatus: 'UNPAID',
-          status: 'PENDING_PAYMENT',
-          totalAmount: 57000,
-          elapsedDisplay: '03:12',
-          createdAt: DateTime(2026, 12, 8, 21, 47),
-          items: const <PosOrderItem>[
-            PosOrderItem(
-              id: 'i3',
-              menuName: 'Iga Bakar Madu',
-              quantity: 1,
-              lineTotal: 45000,
-            ),
-            PosOrderItem(
-              id: 'i4',
-              menuName: 'Es Jeruk Peras',
-              quantity: 1,
-              lineTotal: 12000,
-            ),
-          ],
-        ),
-      ];
-
-  List<PosTableQr> _initialTables() => const <PosTableQr>[
-        PosTableQr(
-          id: 't1',
-          tableNumber: '01',
-          tableLabel: 'Meja 01',
-          tableToken: 'm01',
-          capacity: 4,
-          isOccupied: false,
-        ),
-        PosTableQr(
-          id: 't2',
-          tableNumber: '02',
-          tableLabel: 'Meja 02',
-          tableToken: 'm02',
-          capacity: 4,
-          isOccupied: true,
-        ),
-        PosTableQr(
-          id: 't3',
-          tableNumber: '03',
-          tableLabel: 'Meja 03',
-          tableToken: 'm03',
-          capacity: 4,
-          isOccupied: false,
-        ),
-        PosTableQr(
-          id: 't4',
-          tableNumber: '04',
-          tableLabel: 'Meja 04',
-          tableToken: 'm04',
-          capacity: 4,
-          isOccupied: true,
-        ),
-      ];
-
-  List<PosOrder> _initialCompletedOrders() => <PosOrder>[
-        PosOrder(
-          id: 'ord-2038',
-          orderNumber: '#ORD-2038',
-          customerName: 'Pelanggan',
-          tableLabel: 'Dine-In • Meja 05',
-          paymentMethod: 'QRIS',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 96000,
-          createdAt: DateTime(2026, 12, 8, 21, 48),
-          items: const <PosOrderItem>[],
-        ),
-        PosOrder(
-          id: 'ord-2037',
-          orderNumber: '#ORD-2037',
-          customerName: 'Pelanggan',
-          tableLabel: 'Dine-In • Meja 11',
-          paymentMethod: 'TUNAI',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 126000,
-          createdAt: DateTime(2026, 12, 8, 21, 35),
-          items: const <PosOrderItem>[],
-        ),
-        PosOrder(
-          id: 'qr-108',
-          orderNumber: '#QR-108',
-          customerName: 'Pelanggan',
-          tableLabel: 'Takeaway • #TK-18',
-          paymentMethod: 'QRIS',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 54000,
-          createdAt: DateTime(2026, 12, 8, 21, 22),
-          items: const <PosOrderItem>[],
-        ),
-        PosOrder(
-          id: 'ord-2035',
-          orderNumber: '#ORD-2035',
-          customerName: 'Pelanggan',
-          tableLabel: 'Dine-In • Meja 03',
-          paymentMethod: 'QRIS',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 65000,
-          createdAt: DateTime(2026, 12, 8, 21, 10),
-          items: const <PosOrderItem>[],
-        ),
-        PosOrder(
-          id: 'ord-2034',
-          orderNumber: '#ORD-2034',
-          customerName: 'Pelanggan',
-          tableLabel: 'Dine-In • Meja 09',
-          paymentMethod: 'TUNAI',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 81400,
-          createdAt: DateTime(2026, 12, 8, 20, 54),
-          items: const <PosOrderItem>[],
-        ),
-        PosOrder(
-          id: 'ord-2033',
-          orderNumber: '#ORD-2033',
-          customerName: 'Pelanggan',
-          tableLabel: 'Takeaway • #TK-17',
-          paymentMethod: 'QRIS',
-          paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: 114000,
-          createdAt: DateTime(2026, 12, 8, 20, 41),
-          items: const <PosOrderItem>[],
-        ),
-      ];
 
   int get _cartTotal =>
       _cart.values.fold<int>(0, (sum, item) => sum + item.lineTotal);
@@ -436,6 +278,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
       ..showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(88, 0, 24, 16),
           backgroundColor: PosPalette.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
@@ -529,75 +372,644 @@ class _PosShellScreenState extends State<PosShellScreen> {
 
   Future<void> _processCheckoutAndSendToKitchen() async {
     if (_cart.isEmpty || _isSubmittingPos) return;
-    setState(() => _isSubmittingPos = true);
 
-    final tableShort = _isDineIn
-        ? 'Dine-In • ${_selectedTableOption.split(' • ').first}'
-        : 'Takeaway • #TK-${_orderCounter - 2020}';
     final total = _cartTotal;
     final items = _cart.values.toList();
+    final isCash = _paymentMethod == 'TUNAI';
+    final hasKitchenFood = items.any((item) => !item.menu.isDrinkOrBar);
+    final dynamicQrisPayload = QrisPayloadGenerator.generateDynamicQris(
+      storeCode: _storeCode.isEmpty ? 'KS-OUTLET' : _storeCode,
+      outletName: _outletName,
+      amount: total,
+      city: _session.city.isEmpty ? 'JAKARTA' : _session.city,
+      bankName: _session.bankName,
+      bankAccountNumber: _session.bankAccountNumber,
+      bankAccountHolder: _session.bankAccountHolder,
+      qrisMerchantId: _session.qrisMerchantId,
+      qrisStaticPayload: _session.qrisStaticPayload,
+    );
+    final staticQrisCheck =
+        QrisPayloadGenerator.inspectStaticQris(_session.qrisStaticPayload);
 
-    await _api.createWalkInOrder(
-      tenantId: widget.tenantId,
-      storeCode: widget.storeCode,
-      customerName: 'Pelanggan Kasir',
+    final customerCtrl = TextEditingController();
+    final cashPaidCtrl = TextEditingController(text: '$total');
+
+    final checkoutConfirm = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final paidAmount = int.tryParse(cashPaidCtrl.text.trim()) ?? 0;
+          final change = (paidAmount - total).clamp(0, 999999999);
+          final cashEnough = !isCash || paidAmount >= total;
+
+          return AlertDialog(
+            backgroundColor: PosPalette.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: PosPalette.border),
+            ),
+            title: Text(
+              isCash
+                  ? 'Pembayaran Tunai (Cash)'
+                  : 'Pembayaran QRIS Dinamis',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            content: SizedBox(
+              width: 430,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: PosPalette.canvas,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: PosPalette.border),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: <Widget>[
+                          const Text(
+                            'Total Tagihan',
+                            style: TextStyle(
+                              color: PosPalette.textSecondary,
+                              fontSize: 13,
+                            ),
+                          ),
+                          Text(
+                            formatRupiah(total),
+                            style: const TextStyle(
+                              color: PosPalette.orange,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!hasKitchenFood) ...<Widget>[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: PosPalette.elevated,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: PosPalette.border),
+                        ),
+                        child: const Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.local_cafe_rounded,
+                              size: 16,
+                              color: PosPalette.orange,
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Pesanan minuman / bar ditangani langsung di Kasir & Barista (tidak dikirim ke layar KDS Dapur).',
+                                style: TextStyle(
+                                  color: PosPalette.textSecondary,
+                                  fontSize: 11.5,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (!isCash) ...<Widget>[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: PosPalette.canvas,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: PosPalette.orangeBorder),
+                        ),
+                        child: Column(
+                          children: <Widget>[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: PosPalette.orangeSoftBg,
+                                borderRadius: BorderRadius.circular(6),
+                                border:
+                                    Border.all(color: PosPalette.orangeBorder),
+                              ),
+                              child: const Text(
+                                'QRIS OTOMATIS • NOMINAL TERKUNCI',
+                                style: TextStyle(
+                                  color: PosPalette.orange,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            PosQrBox(
+                              key: const ValueKey<String>(
+                                'pos_dynamic_qris_box',
+                              ),
+                              payload: dynamicQrisPayload,
+                              size: 204,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              _outletName,
+                              style: const TextStyle(
+                                color: PosPalette.textPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (staticQrisCheck.isValid) ...<Widget>[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: PosPalette.greenBg,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: PosPalette.greenBorder,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    const Icon(
+                                      Icons.verified_rounded,
+                                      size: 13,
+                                      color: PosPalette.green,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'QRIS Resmi: ${staticQrisCheck.merchantName.isNotEmpty ? staticQrisCheck.merchantName : _session.bankDisplaySummary}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: PosPalette.green,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ] else ...<Widget>[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: PosPalette.orangeSoftBg,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: PosPalette.orangeBorder,
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Tempel String QRIS Statis resmi toko di Pengaturan POS → Profil Bisnis agar QRIS ini valid dipindai di m-Banking / e-Wallet.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: PosPalette.orange,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 6),
+                            Text(
+                              'Pindai menggunakan e-Wallet atau m-Banking. Nominal ${formatRupiah(total)} otomatis masuk ke rekening toko.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: PosPalette.textSecondary,
+                                fontSize: 11.5,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: customerCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nama Pelanggan (Opsional)',
+                        hintText: 'Contoh: Budi / Walk-In',
+                      ),
+                    ),
+                    if (isCash) ...<Widget>[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: cashPaidCtrl,
+                        keyboardType: TextInputType.number,
+                        onChanged: (_) => setDialogState(() {}),
+                        decoration: const InputDecoration(
+                          labelText: 'Uang Diterima (Rp)',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: <int>{total, 50000, 100000, 200000}
+                            .map((nominal) {
+                          return ActionChip(
+                            label: Text(
+                              nominal == total
+                                  ? 'Uang Pas'
+                                  : formatRupiah(nominal),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            backgroundColor: PosPalette.elevated,
+                            side: const BorderSide(color: PosPalette.border),
+                            onPressed: () {
+                              cashPaidCtrl.text = '$nominal';
+                              setDialogState(() {});
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: <Widget>[
+                          const Text(
+                            'Kembalian',
+                            style: TextStyle(
+                              color: PosPalette.textSecondary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            cashEnough
+                                ? formatRupiah(change)
+                                : 'Uang kurang ${formatRupiah(total - paidAmount)}',
+                            style: TextStyle(
+                              color: cashEnough
+                                  ? PosPalette.green
+                                  : PosPalette.redText,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    SlideToConfirm(
+                      key: const ValueKey<String>('pos_confirm_checkout_btn'),
+                      enabled: cashEnough,
+                      label: isCash
+                          ? (hasKitchenFood
+                              ? 'Geser Bayar & Kirim Dapur'
+                              : 'Geser Bayar & Selesai (Bar)')
+                          : (hasKitchenFood
+                              ? 'Geser Konfirmasi QRIS Lunas'
+                              : 'Geser QRIS Lunas (Bar)'),
+                      confirmedLabel: 'Pembayaran Dikonfirmasi',
+                      onConfirmed: () => Navigator.of(ctx).pop(<String, dynamic>{
+                        'customerName': customerCtrl.text.trim().isEmpty
+                            ? 'Pelanggan Kasir'
+                            : customerCtrl.text.trim(),
+                        'paidAmount': isCash ? paidAmount : total,
+                        'change': isCash ? change : 0,
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Batal'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    customerCtrl.dispose();
+    cashPaidCtrl.dispose();
+
+    if (checkoutConfirm == null || !mounted) return;
+
+    setState(() => _isSubmittingPos = true);
+
+    final selectedTable = _selectedTableOption;
+    final tableShort = _isDineIn
+        ? (selectedTable != null && selectedTable.isNotEmpty
+            ? 'Dine-In • ${selectedTable.split(' • ').first}'
+            : 'Dine-In')
+        : 'Takeaway';
+    final customerName =
+        (checkoutConfirm['customerName'] ?? 'Pelanggan Kasir').toString();
+    final paidAmount = (checkoutConfirm['paidAmount'] as int?) ?? total;
+    final changeAmount = (checkoutConfirm['change'] as int?) ?? 0;
+
+    final created = await _api.createWalkInOrder(
+      tenantId: _tenantId,
+      storeCode: _storeCode,
+      customerName: customerName,
       tableLabel: tableShort,
       paymentMethod: _paymentMethod == 'QRIS' ? 'QRIS' : 'CASHIER',
       items: items,
     );
 
     if (!mounted) return;
-    final code = '#ORD-${_orderCounter++}';
-    setState(() {
-      _completedOrders = <PosOrder>[
-        PosOrder(
-          id: code,
-          orderNumber: code,
-          customerName: 'Pelanggan Kasir',
-          tableLabel: tableShort,
-          paymentMethod: _paymentMethod,
+    if (created == null) {
+      setState(() => _isSubmittingPos = false);
+      _showFeedback('Gagal mengirim pesanan. Periksa koneksi server backend.');
+      return;
+    }
+
+    // Tandai lunas -> QUEUED agar item makanan langsung masuk KDS Dapur.
+    // Jika pesanan hanya berisi minuman/stasiun bar, backend otomatis menandai COMPLETED
+    // tanpa mengirim tiket ke KDS Dapur.
+    final updated = await _api.updateOrderStatus(
+      tenantId: _tenantId,
+      storeCode: _storeCode,
+      orderId: created.id,
+      status: 'QUEUED',
+    );
+
+    if (!mounted) return;
+    final fallbackItems = items
+        .map(
+          (e) => PosOrderItem(
+            id: e.menu.id,
+            menuName: e.menu.name,
+            quantity: e.quantity,
+            lineTotal: e.lineTotal,
+            note: e.note,
+            category: e.menu.category,
+            stationCode: e.menu.stationCode,
+            stationName: e.menu.stationFullName,
+          ),
+        )
+        .toList();
+    final basePaidOrder = updated ??
+        created.copyWith(
+          status: hasKitchenFood ? 'QUEUED' : 'COMPLETED',
           paymentStatus: 'PAID',
-          status: 'COMPLETED',
-          totalAmount: total,
-          createdAt: DateTime.now(),
-          items: items
-              .map(
-                (e) => PosOrderItem(
-                  id: e.menu.id,
-                  menuName: e.menu.name,
-                  quantity: e.quantity,
-                  lineTotal: e.lineTotal,
-                  note: e.note,
-                ),
-              )
-              .toList(),
-        ),
-        ..._completedOrders,
-      ];
+          orderSource: 'POS',
+          isBarOnly: !hasKitchenFood,
+        );
+    final paidOrder = basePaidOrder.items.isEmpty
+        ? basePaidOrder.copyWith(items: fallbackItems)
+        : basePaidOrder;
+
+    _upsertOrderIntoBuckets(paidOrder);
+    setState(() {
       _cart.clear();
       _isSubmittingPos = false;
     });
-    _showFeedback('Pesanan $code (${formatRupiah(total)}) berhasil dikirim ke dapur.');
+
+    await _showDigitalReceiptDialog(
+      order: paidOrder,
+      items: items,
+      paidAmount: paidAmount,
+      changeAmount: changeAmount,
+    );
+  }
+
+  Future<void> _showDigitalReceiptDialog({
+    required PosOrder order,
+    required List<PosCartItem> items,
+    required int paidAmount,
+    required int changeAmount,
+  }) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: PosPalette.border),
+        ),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Icon(
+                Icons.check_circle_rounded,
+                color: PosPalette.green,
+                size: 40,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _outletName,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: PosPalette.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (_session.address.isNotEmpty)
+                Text(
+                  _session.address,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: PosPalette.textSecondary,
+                    fontSize: 11.5,
+                  ),
+                ),
+              const SizedBox(height: 10),
+              Text(
+                '${order.displayOrderCode} • ${order.tableLabel}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: PosPalette.orange,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Divider(color: PosPalette.divider, height: 1),
+              const SizedBox(height: 10),
+              for (final item in items)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '${item.quantity}x ${item.menu.name}',
+                          style: const TextStyle(
+                            color: PosPalette.textPrimary,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        formatRupiah(item.lineTotal),
+                        style: const TextStyle(
+                          color: PosPalette.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              const Divider(color: PosPalette.divider, height: 1),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  const Text(
+                    'Total Pembayaran',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  Text(
+                    formatRupiah(order.totalAmount),
+                    style: const TextStyle(
+                      color: PosPalette.textPrimary,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text(
+                    'Dibayar ($_paymentMethod)',
+                    style: const TextStyle(
+                      color: PosPalette.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    formatRupiah(paidAmount),
+                    style: const TextStyle(
+                      color: PosPalette.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+              if (changeAmount > 0) ...<Widget>[
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    const Text(
+                      'Kembalian',
+                      style: TextStyle(
+                        color: PosPalette.green,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      formatRupiah(changeAmount),
+                      style: const TextStyle(
+                        color: PosPalette.green,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: PosPalette.orange,
+                  foregroundColor: const Color(0xFF0B0C0E),
+                ),
+                child: const Text(
+                  'Transaksi Baru',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmQrOrder(PosOrder order) async {
-    await _api.updateOrderStatus(
-      tenantId: widget.tenantId,
-      storeCode: widget.storeCode,
+    final updated = await _api.updateOrderStatus(
+      tenantId: _tenantId,
+      storeCode: _storeCode,
       orderId: order.id,
       status: 'QUEUED',
     );
     if (!mounted) return;
-    setState(() {
-      _pendingQrOrders =
-          _pendingQrOrders.where((o) => o.id != order.id).toList();
-      _completedOrders = <PosOrder>[
-        order.copyWith(status: 'COMPLETED', paymentStatus: 'PAID'),
-        ..._completedOrders,
-      ];
-    });
+    final resolved = updated != null
+        ? (updated.items.isEmpty && order.items.isNotEmpty
+            ? updated.copyWith(items: order.items)
+            : updated)
+        : order.copyWith(
+            status: order.isBarOnly ? 'COOKING' : 'QUEUED',
+            paymentStatus: 'PAID',
+          );
+    _upsertOrderIntoBuckets(resolved);
     _showFeedback(
-      '${order.displayOrderCode} (${order.tableLabel}) dikonfirmasi lunas & diteruskan ke KDS Dapur.',
+      resolved.isBarOnly
+          ? '${order.displayOrderCode} (${order.tableLabel}) lunas — masuk Pesanan Aktif (Siapkan di Bar).'
+          : '${order.displayOrderCode} (${order.tableLabel}) lunas — masuk Pesanan Aktif & diteruskan ke KDS Dapur.',
+    );
+  }
+
+  Future<void> _markActiveOrderCompleted(PosOrder order) async {
+    final updated = await _api.updateOrderStatus(
+      tenantId: _tenantId,
+      storeCode: _storeCode,
+      orderId: order.id,
+      status: 'COMPLETED',
+    );
+    if (!mounted) return;
+    if (_api.enableNetwork && updated == null) {
+      _showFeedback(
+        'Gagal menandai ${order.displayOrderCode} selesai. Periksa koneksi server.',
+      );
+      return;
+    }
+    final completed = updated != null
+        ? (updated.items.isEmpty && order.items.isNotEmpty
+            ? updated.copyWith(items: order.items)
+            : updated)
+        : order.copyWith(status: 'COMPLETED', paymentStatus: 'PAID');
+    _upsertOrderIntoBuckets(completed);
+    _showFeedback(
+      '${order.displayOrderCode} selesai disajikan & resmi masuk Laporan Penjualan Harian.',
     );
   }
 
@@ -611,8 +1023,8 @@ class _PosShellScreenState extends State<PosShellScreen> {
       }
     });
     await _api.toggleMenuStock(
-      tenantId: widget.tenantId,
-      storeCode: widget.storeCode,
+      tenantId: _tenantId,
+      storeCode: _storeCode,
       menuId: menu.id,
       isAvailable: nextAvail,
     );
@@ -627,7 +1039,12 @@ class _PosShellScreenState extends State<PosShellScreen> {
       text: editing != null ? '${editing.prepMinutes}' : '8',
     );
     var category = editing?.category ?? 'Makanan Utama';
-    var stationFull = editing?.stationFullName ?? 'ST-01 Wok & Tumis';
+    final stationOptions = _stations.isNotEmpty
+        ? _stations.map((s) => '${s.code} ${s.name}'.trim()).toList()
+        : <String>['Dapur Utama'];
+    var stationFull = editing != null && stationOptions.contains(editing.stationFullName)
+        ? editing.stationFullName
+        : stationOptions.first;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -683,11 +1100,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   dropdownColor: PosPalette.surface,
                   decoration:
                       const InputDecoration(labelText: 'Stasiun KDS Tujuan'),
-                  items: const <String>[
-                    'ST-01 Wok & Tumis',
-                    'ST-02 Panggangan',
-                    'ST-03 Minuman',
-                  ]
+                  items: stationOptions
                       .map((s) => DropdownMenuItem(value: s, child: Text(s)))
                       .toList(),
                   onChanged: (v) {
@@ -716,63 +1129,276 @@ class _PosShellScreenState extends State<PosShellScreen> {
     );
 
     if (saved == true && nameCtrl.text.trim().isNotEmpty && mounted) {
-      final price = int.tryParse(priceCtrl.text.trim()) ?? 20000;
+      final price = int.tryParse(priceCtrl.text.trim()) ?? 0;
       final prep = int.tryParse(prepCtrl.text.trim()) ?? 8;
-      final shortCode = stationFull.split(' ').first;
-      setState(() {
-        if (editing == null) {
-          _menus = <PosMenu>[
-            ..._menus,
-            PosMenu(
-              id: 'menu-${DateTime.now().millisecondsSinceEpoch}',
-              name: nameCtrl.text.trim(),
-              category: category,
-              price: price,
-              prepMinutes: prep,
-              stationCode: shortCode,
-              stationFullName: stationFull,
-              isAvailable: true,
-            ),
-          ];
-        } else {
-          _menus = _menus
-              .map(
-                (m) => m.id == editing.id
-                    ? m.copyWith(
-                        name: nameCtrl.text.trim(),
-                        category: category,
-                        price: price,
-                        prepMinutes: prep,
-                        stationCode: shortCode,
-                        stationFullName: stationFull,
-                      )
-                    : m,
-              )
-              .toList();
+      final matchedStation = _stations.cast<PosStation?>().firstWhere(
+            (s) => s != null && '${s.code} ${s.name}'.trim() == stationFull,
+            orElse: () => null,
+          );
+      if (editing == null) {
+        final created = await _api.createMenu(
+          tenantId: _tenantId,
+          storeCode: _storeCode,
+          name: nameCtrl.text.trim(),
+          category: category,
+          price: price,
+          prepMinutes: prep,
+          stationId: matchedStation?.id,
+        );
+        if (created != null && mounted) {
+          setState(() => _menus = <PosMenu>[..._menus, created]);
+          _showFeedback('Menu "${created.name}" berhasil ditambahkan.');
+        } else if (mounted) {
+          _showFeedback('Gagal menambahkan menu ke server.');
         }
-      });
+      } else {
+        final updated = await _api.updateMenu(
+          tenantId: _tenantId,
+          storeCode: _storeCode,
+          menuId: editing.id,
+          name: nameCtrl.text.trim(),
+          category: category,
+          price: price,
+          prepMinutes: prep,
+          stationId: matchedStation?.id,
+        );
+        if (updated != null && mounted) {
+          setState(() {
+            _menus = _menus
+                .map((m) => m.id == editing.id ? updated : m)
+                .toList();
+          });
+          _showFeedback('Menu "${updated.name}" berhasil diperbarui.');
+        } else if (mounted) {
+          _showFeedback('Gagal memperbarui menu di server.');
+        }
+      }
     }
     nameCtrl.dispose();
     priceCtrl.dispose();
     prepCtrl.dispose();
   }
 
-  void _addTable() {
-    final nextNum = (_tables.length + 1).toString().padLeft(2, '0');
-    setState(() {
-      _tables = <PosTableQr>[
-        ..._tables,
-        PosTableQr(
-          id: 't-$nextNum',
-          tableNumber: nextNum,
-          tableLabel: 'Meja $nextNum',
-          tableToken: 'm$nextNum',
-          capacity: 4,
-          isOccupied: false,
+  Future<void> _addTable() async {
+    final numCtrl = TextEditingController(
+      text: (_tables.length + 1).toString().padLeft(2, '0'),
+    );
+    final capCtrl = TextEditingController(text: '4');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: PosPalette.border),
         ),
-      ];
-    });
-    _showFeedback('Meja $nextNum beserta QR Code berhasil ditambahkan.');
+        title: const Text(
+          'Tambah Meja & QR Code Baru',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextField(
+                controller: numCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nomor Meja (mis. 05 / VIP-1)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: capCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Kapasitas Kursi (Orang)',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PosPalette.orange,
+              foregroundColor: const Color(0xFF0B0C0E),
+            ),
+            child: const Text('Buat Meja & QR'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true && numCtrl.text.trim().isNotEmpty && mounted) {
+      final created = await _api.createTable(
+        tenantId: _tenantId,
+        storeCode: _storeCode,
+        tableNumber: numCtrl.text.trim(),
+        capacity: int.tryParse(capCtrl.text.trim()) ?? 4,
+      );
+      if (!mounted) return;
+      if (created != null) {
+        setState(() {
+          _tables = <PosTableQr>[..._tables, created];
+          _selectedTableOption ??= _tableDropdownOptions.first;
+        });
+        _showFeedback('${created.tableLabel} beserta QR Code berhasil ditambahkan.');
+      } else {
+        _showFeedback('Gagal menambah meja ke server.');
+      }
+    }
+    numCtrl.dispose();
+    capCtrl.dispose();
+  }
+
+  Future<void> _logoutCompanyAccount() async {
+    await PosSessionStore.clearCompanySession();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => PosAuthScreen(
+          initialBaseUrl: _api.baseUrl,
+          apiService: widget.apiService,
+        ),
+      ),
+    );
+  }
+
+  void _openBusinessSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PosBusinessSettingsScreen(
+          api: _api,
+          session: _session,
+          stations: _stations,
+          onSessionUpdated: (updated) {
+            if (!mounted) return;
+            setState(() => _session = updated);
+          },
+          onStationsUpdated: (nextStations) {
+            if (!mounted) return;
+            setState(() => _stations = nextStations);
+          },
+          onRequestCompanyLogout: _logoutCompanyAccount,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIncomingOrderAlertBanner() {
+    final alert = _incomingOrderAlert;
+    if (alert == null) return const SizedBox.shrink();
+    final isCashPending = alert.isPendingVerification;
+    final itemsPreview = alert.items
+        .map((e) => '${e.quantity}x ${e.menuName}')
+        .take(3)
+        .join(', ');
+
+    return Container(
+      key: const ValueKey<String>('pos_incoming_order_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+      decoration: BoxDecoration(
+        color: isCashPending ? PosPalette.orangeSoftBg : PosPalette.greenBg,
+        border: Border(
+          bottom: BorderSide(
+            color:
+                isCashPending ? PosPalette.orange : PosPalette.greenBorder,
+            width: 1.2,
+          ),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            isCashPending
+                ? Icons.notifications_active_rounded
+                : Icons.check_circle_rounded,
+            size: 19,
+            color: isCashPending ? PosPalette.orange : PosPalette.green,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  isCashPending
+                      ? 'Pesanan QR Bayar Tunai Baru • ${alert.displayOrderCode} (${alert.tableLabel})'
+                      : (alert.isBarOnly
+                          ? 'Pesanan QRIS Minuman Lunas Otomatis • ${alert.displayOrderCode} (${alert.tableLabel}) — Siapkan di Bar!'
+                          : 'Pesanan QRIS Lunas Otomatis • ${alert.displayOrderCode} (${alert.tableLabel}) — Masuk Dapur${alert.hasBarItems ? " & Ada Minuman Bar!" : ""}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color:
+                        isCashPending ? PosPalette.orange : PosPalette.green,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (itemsPreview.isNotEmpty)
+                  Text(
+                    '$itemsPreview • ${formatRupiah(alert.totalAmount)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: PosPalette.textPrimary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            height: 32,
+            child: ElevatedButton(
+              onPressed: () {
+                setState(() {
+                  _activeTab = PosNavTab.qrVerification;
+                  _incomingOrderAlert = null;
+                });
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    isCashPending ? PosPalette.orange : PosPalette.green,
+                foregroundColor: const Color(0xFF0B0C0E),
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: const Text(
+                'Lihat Pesanan →',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Tutup notifikasi',
+            onPressed: () => setState(() => _incomingOrderAlert = null),
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 18,
+              color: PosPalette.textSecondary,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -786,14 +1412,17 @@ class _PosShellScreenState extends State<PosShellScreen> {
             PosIconRail(
               activeTab: _activeTab,
               onSelectTab: (tab) => setState(() => _activeTab = tab),
-              pendingQrCount: _pendingQrOrders.length,
-              onTapLock: () =>
-                  _showFeedback('Layar kasir terkunci — masukkan PIN staf.'),
-              onTapSettings: () =>
-                  _showFeedback('Outlet aktif: ${widget.outletName} • ${widget.storeCode}'),
+              pendingQrCount: _pendingQrOrders.length + _activeOrders.length,
+              onTapSettings: _openBusinessSettings,
             ),
             Expanded(
-              child: _buildActiveScreen(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _buildIncomingOrderAlertBanner(),
+                  Expanded(child: _buildActiveScreen()),
+                ],
+              ),
             ),
           ],
         ),
@@ -852,27 +1481,34 @@ class _PosShellScreenState extends State<PosShellScreen> {
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: PosPalette.border),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: PosPalette.green,
-                              shape: BoxShape.circle,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _api.isConnectedNotifier,
+                        builder: (_, connected, __) => Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: connected
+                                    ? PosPalette.green
+                                    : PosPalette.textSecondary,
+                                shape: BoxShape.circle,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${widget.outletName} • ${widget.storeCode}',
-                            style: const TextStyle(
-                              color: PosPalette.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
+                            const SizedBox(width: 8),
+                            Text(
+                              _activeKitchenOrders > 0
+                                  ? '$_outletName • $_storeCode • Dapur ~$_kitchenWaitMinutes mnt'
+                                  : '$_outletName • $_storeCode',
+                              style: const TextStyle(
+                                color: PosPalette.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 18),
@@ -976,23 +1612,68 @@ class _PosShellScreenState extends State<PosShellScreen> {
 
                 // 3-Column Menu Grid
                 Expanded(
-                  child: GridView.builder(
-                    itemCount: filtered.length,
-                    gridDelegate:
-                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: 300,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                      mainAxisExtent: 158,
-                    ),
-                    itemBuilder: (context, idx) {
-                      final m = filtered[idx];
-                      return _PosMenuGridCard(
-                        menu: m,
-                        onAdd: () => _addToCart(m),
-                      );
-                    },
-                  ),
+                  child: _isInitialLoading
+                      ? const Center(
+                          child: CircularProgressIndicator(
+                            color: PosPalette.orange,
+                          ),
+                        )
+                      : filtered.isEmpty
+                          ? Center(
+                              child: Container(
+                                padding: const EdgeInsets.all(28),
+                                decoration: BoxDecoration(
+                                  color: PosPalette.surface,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: PosPalette.border),
+                                ),
+                                child: const Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.restaurant_menu_rounded,
+                                      size: 36,
+                                      color: PosPalette.textSecondary,
+                                    ),
+                                    SizedBox(height: 10),
+                                    Text(
+                                      'Menu Belum Tersedia',
+                                      style: TextStyle(
+                                        color: PosPalette.textPrimary,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      'Tambahkan menu dari tab Manajemen Menu atau periksa koneksi server.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: PosPalette.textSecondary,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : GridView.builder(
+                              itemCount: filtered.length,
+                              gridDelegate:
+                                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 300,
+                                crossAxisSpacing: 14,
+                                mainAxisSpacing: 14,
+                                mainAxisExtent: 158,
+                              ),
+                              itemBuilder: (context, idx) {
+                                final m = filtered[idx];
+                                return _PosMenuGridCard(
+                                  menu: m,
+                                  onAdd: () => _addToCart(m),
+                                );
+                              },
+                            ),
                 ),
               ],
             ),
@@ -1062,7 +1743,16 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
-                      value: _selectedTableOption,
+                      value: _tableDropdownOptions.contains(_selectedTableOption)
+                          ? _selectedTableOption
+                          : null,
+                      hint: const Text(
+                        'Pilih meja dine-in...',
+                        style: TextStyle(
+                          color: PosPalette.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
                       isExpanded: true,
                       dropdownColor: PosPalette.surface,
                       icon: const Icon(
@@ -1341,9 +2031,11 @@ class _PosShellScreenState extends State<PosShellScreen> {
   }
 
   // ===========================================================================
-  // LAYAR 2: KITCHEN SYNCH — Antrean Verifikasi Bayar QR
+  // LAYAR 2: KITCHEN SYNCH — Pesanan Masuk & Aktif (Tunai QR & QRIS Lunas Aktif)
   // ===========================================================================
   Widget _buildQrVerificationScreen() {
+    final totalLive = _pendingQrOrders.length + _activeOrders.length;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -1356,7 +2048,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      'Verifikasi Pembayaran Self-Order QR',
+                      'Pesanan Masuk & Aktif (Self-Order & Dapur/Bar)',
                       style: TextStyle(
                         color: PosPalette.textPrimary,
                         fontSize: 20,
@@ -1365,7 +2057,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                     ),
                     SizedBox(height: 4),
                     Text(
-                      'Pesanan pelanggan meja dengan metode Bayar di Kasir (Pay-First Gate)',
+                      'Pantau pesanan QR Bayar Tunai & pesanan QRIS Lunas Otomatis yang sedang diproses di Dapur/Bar sebelum masuk Laporan Penjualan.',
                       style: TextStyle(
                         color: PosPalette.textSecondary,
                         fontSize: 12.5,
@@ -1374,35 +2066,56 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   ],
                 ),
               ),
+              IconButton(
+                tooltip: _soundEnabled
+                    ? 'Suara Notifikasi Aktif (Klik untuk bisukan)'
+                    : 'Suara Notifikasi Bisu (Klik untuk aktifkan)',
+                onPressed: () =>
+                    setState(() => _soundEnabled = !_soundEnabled),
+                icon: Icon(
+                  _soundEnabled
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_off_outlined,
+                  size: 20,
+                  color: _soundEnabled
+                      ? PosPalette.orange
+                      : PosPalette.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 6),
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
                 decoration: BoxDecoration(
                   color: PosPalette.orangeSoftBg,
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: PosPalette.orange),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        color: PosPalette.orange,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Text(
-                      '${_pendingQrOrders.length} Menunggu Konfirmasi',
-                      style: const TextStyle(
-                        color: PosPalette.orange,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  '${_pendingQrOrders.length} Menunggu Konfirmasi',
+                  style: const TextStyle(
+                    color: PosPalette.orange,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                decoration: BoxDecoration(
+                  color: PosPalette.greenBg,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: PosPalette.greenBorder),
+                ),
+                child: Text(
+                  '${_activeOrders.length} Sedang Diproses',
+                  style: const TextStyle(
+                    color: PosPalette.green,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
@@ -1410,10 +2123,11 @@ class _PosShellScreenState extends State<PosShellScreen> {
           const SizedBox(height: 18),
           const Divider(color: PosPalette.divider, height: 1),
           const SizedBox(height: 20),
-          if (_pendingQrOrders.isEmpty)
+
+          if (totalLive == 0)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(40),
+              padding: const EdgeInsets.all(42),
               decoration: BoxDecoration(
                 color: PosPalette.surface,
                 borderRadius: BorderRadius.circular(12),
@@ -1428,17 +2142,38 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   ),
                   SizedBox(height: 10),
                   Text(
-                    'Semua Pesanan QR Sudah Terverifikasi',
+                    'Belum Ada Pesanan Aktif',
                     style: TextStyle(
                       color: PosPalette.textPrimary,
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Pesanan QR Meja (Tunai maupun QRIS Lunas Otomatis) dan pesanan dapur aktif akan muncul di sini secara real-time.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: PosPalette.textSecondary,
+                      fontSize: 12.5,
+                    ),
+                  ),
                 ],
               ),
-            )
-          else
+            ),
+
+          // BAGIAN 1: Menunggu Konfirmasi Pembayaran Tunai di Kasir
+          if (_pendingQrOrders.isNotEmpty) ...<Widget>[
+            const Text(
+              'MENUNGGU PEMBAYARAN TUNAI DI KASIR',
+              style: TextStyle(
+                color: PosPalette.orange,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.6,
+              ),
+            ),
+            const SizedBox(height: 12),
             Wrap(
               spacing: 16,
               runSpacing: 16,
@@ -1456,7 +2191,6 @@ class _PosShellScreenState extends State<PosShellScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
-                          // Top Orange Banner Strip
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
@@ -1467,7 +2201,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: <Widget>[
                                 const Text(
-                                  'MENUNGGU PEMBAYARAN',
+                                  'MENUNGGU BAYAR TUNAI',
                                   style: TextStyle(
                                     color: Color(0xFF0B0C0E),
                                     fontSize: 10.5,
@@ -1476,7 +2210,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                                   ),
                                 ),
                                 Text(
-                                  order.elapsedDisplay,
+                                  order.formattedTime,
                                   style: const TextStyle(
                                     color: Color(0xFF0B0C0E),
                                     fontSize: 11,
@@ -1486,7 +2220,6 @@ class _PosShellScreenState extends State<PosShellScreen> {
                               ],
                             ),
                           ),
-                          // Order Code & Table
                           Container(
                             padding: const EdgeInsets.all(14),
                             decoration: const BoxDecoration(
@@ -1516,9 +2249,8 @@ class _PosShellScreenState extends State<PosShellScreen> {
                               ],
                             ),
                           ),
-                          // Items List
                           Container(
-                            constraints: const BoxConstraints(minHeight: 88),
+                            constraints: const BoxConstraints(minHeight: 84),
                             padding: const EdgeInsets.all(14),
                             decoration: const BoxDecoration(
                               border: Border(
@@ -1531,20 +2263,26 @@ class _PosShellScreenState extends State<PosShellScreen> {
                                   .map(
                                     (it) => Padding(
                                       padding: const EdgeInsets.only(bottom: 6),
-                                      child: Text(
-                                        '${it.quantity}x ${it.menuName}',
-                                        style: const TextStyle(
-                                          color: PosPalette.textPrimary,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                      child: Row(
+                                        children: <Widget>[
+                                          Expanded(
+                                            child: Text(
+                                              '${it.quantity}x ${it.menuName}',
+                                              style: const TextStyle(
+                                                color: PosPalette.textPrimary,
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          _ItemDivisionTag(item: it),
+                                        ],
                                       ),
                                     ),
                                   )
                                   .toList(),
                             ),
                           ),
-                          // Total & Confirm Button
                           Padding(
                             padding: const EdgeInsets.all(14),
                             child: Column(
@@ -1573,27 +2311,285 @@ class _PosShellScreenState extends State<PosShellScreen> {
                                   ],
                                 ),
                                 const SizedBox(height: 12),
-                                SizedBox(
-                                  height: 42,
-                                  child: ElevatedButton(
-                                    key: ValueKey<String>(
-                                      'verify_order_${order.id}',
+                                SlideToConfirm(
+                                  key: ValueKey<String>(
+                                    'verify_order_${order.id}',
+                                  ),
+                                  height: 46,
+                                  label: 'Geser Konfirmasi Lunas',
+                                  confirmedLabel: 'Lunas & Diproses',
+                                  onConfirmed: () => _confirmQrOrder(order),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 26),
+          ],
+
+          // BAGIAN 2: Pesanan Lunas (Termasuk QRIS Lunas Otomatis) yang Sedang Diproses di Dapur / Bar
+          if (_activeOrders.isNotEmpty) ...<Widget>[
+            const Text(
+              'PESANAN LUNAS & SEDANG DIPROSES (BELUM MASUK LAPORAN PENJUALAN)',
+              style: TextStyle(
+                color: PosPalette.green,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.6,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Pesanan otomatis berpindah ke Laporan Penjualan Harian setelah selesai dimasak di KDS Dapur atau ditandai selesai disajikan.',
+              style: TextStyle(
+                color: PosPalette.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: _activeOrders.map((order) {
+                final isCooking = order.status.toUpperCase() == 'COOKING';
+                final stageText = order.isBarOnly
+                    ? 'DISIAPKAN DI BAR'
+                    : (isCooking ? 'DIMASAK DI DAPUR' : 'ANTREAN DAPUR');
+                return SizedBox(
+                  width: 368,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      key: ValueKey<String>('active_order_card_${order.id}'),
+                      decoration: BoxDecoration(
+                        color: PosPalette.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: order.isQris
+                              ? PosPalette.greenBorder
+                              : PosPalette.border,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            color: order.isQris
+                                ? PosPalette.greenBg
+                                : PosPalette.elevated,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: <Widget>[
+                                Text(
+                                  order.isQris
+                                      ? 'LUNAS QRIS OTOMATIS'
+                                      : 'LUNAS TUNAI',
+                                  style: TextStyle(
+                                    color: order.isQris
+                                        ? PosPalette.green
+                                        : PosPalette.textPrimary,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.4,
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: order.isBarOnly
+                                        ? PosPalette.orangeSoftBg
+                                        : PosPalette.canvas,
+                                    borderRadius: BorderRadius.circular(5),
+                                    border: Border.all(
+                                      color: order.isBarOnly
+                                          ? PosPalette.orangeBorder
+                                          : PosPalette.border,
                                     ),
-                                    onPressed: () => _confirmQrOrder(order),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: PosPalette.orange,
-                                      foregroundColor: const Color(0xFF0B0C0E),
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: Text(
+                                    stageText,
+                                    style: TextStyle(
+                                      color: order.isBarOnly
+                                          ? PosPalette.orange
+                                          : PosPalette.textPrimary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: const BoxDecoration(
+                              border: Border(
+                                bottom: BorderSide(color: PosPalette.divider),
+                              ),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        order.displayOrderCode,
+                                        style: const TextStyle(
+                                          color: PosPalette.textPrimary,
+                                          fontSize: 16.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
                                       ),
-                                      textStyle: const TextStyle(
-                                        fontSize: 12.5,
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${order.tableLabel} • ${order.customerName} • ${order.formattedTime}',
+                                        style: const TextStyle(
+                                          color: PosPalette.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  formatRupiah(order.totalAmount),
+                                  style: const TextStyle(
+                                    color: PosPalette.orange,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            constraints: const BoxConstraints(minHeight: 78),
+                            padding: const EdgeInsets.all(14),
+                            decoration: const BoxDecoration(
+                              border: Border(
+                                bottom: BorderSide(color: PosPalette.divider),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                for (final it in order.items)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 7),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Row(
+                                          children: <Widget>[
+                                            Expanded(
+                                              child: Text(
+                                                '${it.quantity}x ${it.menuName}',
+                                                style: const TextStyle(
+                                                  color: PosPalette.textPrimary,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            _ItemDivisionTag(item: it),
+                                          ],
+                                        ),
+                                        if (it.note.trim().isNotEmpty)
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 2),
+                                            child: Text(
+                                              'Catatan: ${it.note}',
+                                              style: const TextStyle(
+                                                color: PosPalette.orange,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: <Widget>[
+                                OutlinedButton(
+                                  onPressed: () => _openOrderDetailDialog(order),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: PosPalette.redText,
+                                    side: const BorderSide(
+                                      color: PosPalette.redBorder,
+                                    ),
+                                    backgroundColor: PosPalette.redBg,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    'Detail / Batal',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    key: ValueKey<String>(
+                                      'complete_active_order_${order.id}',
+                                    ),
+                                    onPressed: () =>
+                                        _markActiveOrderCompleted(order),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: PosPalette.elevated,
+                                      foregroundColor: PosPalette.green,
+                                      elevation: 0,
+                                      side: const BorderSide(
+                                        color: PosPalette.greenBorder,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.done_all_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Selesai & Masuk Laporan',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
                                         fontWeight: FontWeight.w800,
                                       ),
-                                    ),
-                                    child: const Text(
-                                      'Konfirmasi Lunas & Kirim ke Dapur',
                                     ),
                                   ),
                                 ),
@@ -1607,6 +2603,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                 );
               }).toList(),
             ),
+          ],
         ],
       ),
     );
@@ -1975,12 +2972,29 @@ class _PosShellScreenState extends State<PosShellScreen> {
                                 _RowIconAction(
                                   icon: Icons.delete_outline_rounded,
                                   tooltip: 'Hapus Menu',
-                                  onTap: () {
-                                    setState(() {
-                                      _menus = _menus
-                                          .where((m) => m.id != filtered[i].id)
-                                          .toList();
-                                    });
+                                  onTap: () async {
+                                    final target = filtered[i];
+                                    final ok = await _api.deleteMenu(
+                                      tenantId: _tenantId,
+                                      storeCode: _storeCode,
+                                      menuId: target.id,
+                                    );
+                                    if (!mounted) return;
+                                    if (ok) {
+                                      setState(() {
+                                        _menus = _menus
+                                            .where((m) => m.id != target.id)
+                                            .toList();
+                                        _cart.remove(target.id);
+                                      });
+                                      _showFeedback(
+                                        'Menu "${target.name}" berhasil dihapus.',
+                                      );
+                                    } else {
+                                      _showFeedback(
+                                        'Gagal menghapus menu dari server.',
+                                      );
+                                    }
                                   },
                                 ),
                               ],
@@ -1989,8 +3003,201 @@ class _PosShellScreenState extends State<PosShellScreen> {
                         ],
                       ),
                     ),
+                  if (filtered.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 36),
+                      child: Center(
+                        child: Text(
+                          'Belum Ada Data Menu',
+                          style: TextStyle(
+                            color: PosPalette.textSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _buildFullTableQrUrl(String routeUrl) {
+    final base = _qrClientBaseUrl.trim().endsWith('/')
+        ? _qrClientBaseUrl.trim().substring(0, _qrClientBaseUrl.trim().length - 1)
+        : _qrClientBaseUrl.trim();
+    return '$base$routeUrl';
+  }
+
+  Future<void> _editQrClientHost() async {
+    final hostCtrl = TextEditingController(text: _qrClientBaseUrl);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: PosPalette.border),
+        ),
+        title: const Text(
+          'Alamat Web QR Client',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'Gunakan alamat domain atau IP Wi-Fi lokal agar pelanggan dapat langsung memindai QR meja dari kamera HP.',
+                style: TextStyle(
+                  color: PosPalette.textSecondary,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: hostCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Base URL Web QR Client',
+                  hintText: 'http://192.168.1.10:8083',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final next = hostCtrl.text.trim();
+              if (next.isNotEmpty) Navigator.of(ctx).pop(next);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PosPalette.orange,
+              foregroundColor: const Color(0xFF0B0C0E),
+            ),
+            child: const Text(
+              'Simpan Alamat',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+    hostCtrl.dispose();
+    if (saved != null && mounted) {
+      setState(() => _qrClientBaseUrl = saved);
+      _showFeedback('Alamat QR Code meja diperbarui ke $saved');
+    }
+  }
+
+  Future<void> _showTableQrPreviewDialog(
+    PosTableQr tb,
+    String fullScanUrl,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: PosPalette.border),
+        ),
+        content: SizedBox(
+          width: 340,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                _outletName,
+                style: const TextStyle(
+                  color: PosPalette.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: PosPalette.orangeSoftBg,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: PosPalette.orangeBorder),
+                ),
+                child: Text(
+                  '${tb.tableLabel} • Kapasitas ${tb.capacity} Orang',
+                  style: const TextStyle(
+                    color: PosPalette.orange,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              PosQrBox(payload: fullScanUrl, size: 236),
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: PosPalette.canvas,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: PosPalette.border),
+                ),
+                child: SelectableText(
+                  fullScanUrl,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: PosPalette.textSecondary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Arahkan kamera HP ke QR Code di atas untuk langsung membuka katalog pemesanan meja ini.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: PosPalette.textSecondary,
+                  fontSize: 11.5,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: fullScanUrl));
+              if (!mounted) return;
+              _showFeedback('Tautan QR ${tb.tableLabel} disalin ke clipboard.');
+            },
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: const Text('Salin Link'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PosPalette.orange,
+              foregroundColor: const Color(0xFF0B0C0E),
+            ),
+            child: const Text(
+              'Tutup',
+              style: TextStyle(fontWeight: FontWeight.w800),
             ),
           ),
         ],
@@ -2010,15 +3217,67 @@ class _PosShellScreenState extends State<PosShellScreen> {
           Row(
             children: <Widget>[
               const Expanded(
-                child: Text(
-                  'Manajemen Meja & QR Code Dine-In',
-                  style: TextStyle(
-                    color: PosPalette.textPrimary,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Manajemen Meja & QR Code Dine-In',
+                      style: TextStyle(
+                        color: PosPalette.textPrimary,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'QR Code standar ISO dapat langsung dipindai kamera HP pelanggan. Klik QR untuk memperbesar.',
+                      style: TextStyle(
+                        color: PosPalette.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              InkWell(
+                onTap: _editQrClientHost,
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: PosPalette.surface,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: PosPalette.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Icon(
+                        Icons.link_rounded,
+                        size: 14,
+                        color: PosPalette.orange,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _qrClientBaseUrl,
+                        style: const TextStyle(
+                          color: PosPalette.textSecondary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(
+                        Icons.edit_rounded,
+                        size: 12,
+                        color: PosPalette.textSecondary,
+                      ),
+                    ],
                   ),
                 ),
               ),
+              const SizedBox(width: 10),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -2028,7 +3287,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                   border: Border.all(color: PosPalette.border),
                 ),
                 child: Text(
-                  'Store Code: ${widget.storeCode}',
+                  'Store Code: $_storeCode',
                   style: const TextStyle(
                     color: PosPalette.textPrimary,
                     fontSize: 12,
@@ -2063,148 +3322,629 @@ class _PosShellScreenState extends State<PosShellScreen> {
           const Divider(color: PosPalette.divider, height: 1),
           const SizedBox(height: 20),
 
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: _tables.length,
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 290,
-              crossAxisSpacing: 16,
-              mainAxisSpacing: 16,
-              mainAxisExtent: 292,
-            ),
-            itemBuilder: (context, idx) {
-              final tb = _tables[idx];
-              final routeUrl = tb.qrOrderUrl(widget.storeCode);
-              return Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: PosPalette.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: PosPalette.border),
-                ),
-                child: Column(
-                  children: <Widget>[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: <Widget>[
-                        Text(
-                          tb.tableLabel,
-                          style: const TextStyle(
-                            color: PosPalette.textPrimary,
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tb.isOccupied
-                                ? PosPalette.orangeSoftBg
-                                : PosPalette.greenBg,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: tb.isOccupied
-                                  ? PosPalette.orangeBorder
-                                  : PosPalette.greenBorder,
-                            ),
-                          ),
-                          child: Text(
-                            tb.isOccupied ? 'Terisi' : 'Tersedia',
-                            style: TextStyle(
-                              color: tb.isOccupied
-                                  ? PosPalette.orange
-                                  : PosPalette.green,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    PosQrBox(payload: routeUrl, size: 132),
-                    const SizedBox(height: 12),
-                    Text(
-                      routeUrl,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+          _tables.isEmpty
+              ? Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 48),
+                  decoration: BoxDecoration(
+                    color: PosPalette.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: PosPalette.border),
+                  ),
+                  child: const Column(
+                    children: <Widget>[
+                      Icon(
+                        Icons.table_restaurant_rounded,
+                        size: 36,
                         color: PosPalette.textSecondary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                      ),
+                      SizedBox(height: 10),
+                      Text(
+                        'Belum Ada Data Meja',
+                        style: TextStyle(
+                          color: PosPalette.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _tables.length,
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 290,
+                    crossAxisSpacing: 16,
+                    mainAxisSpacing: 16,
+                    mainAxisExtent: 296,
+                  ),
+                  itemBuilder: (context, idx) {
+                    final tb = _tables[idx];
+                    final isOccupied = _isTableOccupiedLive(tb);
+                    final routeUrl = tb.qrOrderUrl(_storeCode);
+                    final fullScanUrl = _buildFullTableQrUrl(routeUrl);
+                    return Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: PosPalette.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: PosPalette.border),
+                      ),
+                      child: Column(
+                        children: <Widget>[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: <Widget>[
+                              Text(
+                                tb.tableLabel,
+                                style: const TextStyle(
+                                  color: PosPalette.textPrimary,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isOccupied
+                                      ? PosPalette.orangeSoftBg
+                                      : PosPalette.greenBg,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: isOccupied
+                                        ? PosPalette.orangeBorder
+                                        : PosPalette.greenBorder,
+                                  ),
+                                ),
+                                child: Text(
+                                  isOccupied ? 'Terisi' : 'Tersedia',
+                                  style: TextStyle(
+                                    color: isOccupied
+                                        ? PosPalette.orange
+                                        : PosPalette.green,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          GestureDetector(
+                            onTap: () =>
+                                _showTableQrPreviewDialog(tb, fullScanUrl),
+                            child: PosQrBox(
+                              payload: fullScanUrl,
+                              size: 136,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            routeUrl,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: PosPalette.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: SizedBox(
+                                  height: 34,
+                                  child: OutlinedButton(
+                                    onPressed: () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(text: fullScanUrl),
+                                      );
+                                      if (!mounted) return;
+                                      _showFeedback(
+                                        'Tautan QR ${tb.tableLabel} disalin: $fullScanUrl',
+                                      );
+                                    },
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: PosPalette.elevated,
+                                      foregroundColor: PosPalette.textPrimary,
+                                      side: const BorderSide(
+                                        color: PosPalette.border,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Salin Link',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 34,
+                                  child: OutlinedButton(
+                                    onPressed: () => _showTableQrPreviewDialog(
+                                      tb,
+                                      fullScanUrl,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: PosPalette.elevated,
+                                      foregroundColor: PosPalette.textPrimary,
+                                      side: const BorderSide(
+                                        color: PosPalette.border,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Perbesar QR',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ],
+      ),
+    );
+  }
+
+  static const List<String> _idDays = <String>[
+    'Sen',
+    'Sel',
+    'Rab',
+    'Kam',
+    'Jum',
+    'Sab',
+    'Min',
+  ];
+
+  static const List<String> _idMonths = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+
+  bool _isSameCalendarDay(DateTime a, DateTime b) {
+    final la = a.toLocal();
+    final lb = b.toLocal();
+    return la.year == lb.year && la.month == lb.month && la.day == lb.day;
+  }
+
+  bool _isToday(DateTime d) => _isSameCalendarDay(d, DateTime.now());
+
+  String _formatReportDate(DateTime d) {
+    final local = d.toLocal();
+    final now = DateTime.now();
+    final yesterday = now.subtract(const Duration(days: 1));
+    final datePart =
+        '${local.day} ${_idMonths[local.month - 1]} ${local.year}';
+    if (_isSameCalendarDay(local, now)) {
+      return 'Hari Ini • $datePart';
+    }
+    if (_isSameCalendarDay(local, yesterday)) {
+      return 'Kemarin • $datePart';
+    }
+    final dayName = _idDays[local.weekday - 1];
+    return '$dayName, $datePart';
+  }
+
+  void _shiftReportDate(int deltaDays) {
+    final next = _selectedReportDate.add(Duration(days: deltaDays));
+    final today = DateTime.now();
+    final nextStart = DateTime(next.year, next.month, next.day);
+    final todayStart = DateTime(today.year, today.month, today.day);
+    if (nextStart.isAfter(todayStart)) return;
+    setState(() => _selectedReportDate = nextStart);
+  }
+
+  Future<void> _pickReportDate() async {
+    final today = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedReportDate,
+      firstDate: DateTime(2024, 1, 1),
+      lastDate: today,
+      builder: (ctx, child) => Theme(
+        data: PosPalette.buildDarkTheme().copyWith(
+          colorScheme: const ColorScheme.dark(
+            primary: PosPalette.orange,
+            onPrimary: Color(0xFF0B0C0E),
+            surface: PosPalette.surface,
+            onSurface: PosPalette.textPrimary,
+          ),
+        ),
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedReportDate = picked);
+    }
+  }
+
+  Future<void> _cancelOrder(PosOrder order) async {
+    final updated = await _api.updateOrderStatus(
+      tenantId: _tenantId,
+      storeCode: _storeCode,
+      orderId: order.id,
+      status: 'CANCELLED',
+    );
+    if (!mounted) return;
+    if (_api.enableNetwork && updated == null) {
+      _showFeedback(
+        'Gagal membatalkan transaksi ${order.displayOrderCode}. Periksa koneksi server.',
+      );
+      return;
+    }
+
+    final cancelled = updated != null
+        ? (updated.items.isEmpty && order.items.isNotEmpty
+            ? updated.copyWith(items: order.items)
+            : updated)
+        : order.copyWith(status: 'CANCELLED', paymentStatus: 'CANCELLED');
+
+    _upsertOrderIntoBuckets(cancelled);
+    _showFeedback(
+      'Transaksi ${order.displayOrderCode} berhasil dibatalkan & dikecualikan dari omzet.',
+    );
+  }
+
+  Future<void> _openOrderDetailDialog(PosOrder order) async {
+    final shouldCancel = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: PosPalette.border),
+        ),
+        title: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Detail Transaksi ${order.displayOrderCode}',
+                    style: const TextStyle(
+                      color: PosPalette.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${_formatReportDate(order.createdAt)} • ${order.formattedTime} WIB',
+                    style: const TextStyle(
+                      color: PosPalette.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _OrderStatusBadge(order: order),
+          ],
+        ),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: PosPalette.canvas,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: PosPalette.border),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Text(
+                              'Pelanggan & Meja',
+                              style: TextStyle(
+                                color: PosPalette.textSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '${order.customerName.isEmpty ? "Pelanggan Kasir" : order.customerName} • ${order.tableLabel}',
+                              style: const TextStyle(
+                                color: PosPalette.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _PaymentMethodBadge(method: order.paymentMethod),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'DAFTAR PESANAN',
+                  style: TextStyle(
+                    color: PosPalette.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (order.items.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: PosPalette.canvas,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: PosPalette.border),
+                    ),
+                    child: const Text(
+                      'Rincian item pesanan tidak tersedia.',
+                      style: TextStyle(
+                        color: PosPalette.textSecondary,
+                        fontSize: 12.5,
                       ),
                     ),
-                    const Spacer(),
-                    Row(
+                  )
+                else
+                  Container(
+                    decoration: BoxDecoration(
+                      color: PosPalette.canvas,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: PosPalette.border),
+                    ),
+                    child: Column(
                       children: <Widget>[
-                        Expanded(
-                          child: SizedBox(
-                            height: 34,
-                            child: OutlinedButton(
-                              onPressed: () => _showFeedback(
-                                'QR ${tb.tableLabel} ($routeUrl) siap diunduh sebagai PNG.',
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor: PosPalette.elevated,
-                                foregroundColor: PosPalette.textPrimary,
-                                side:
-                                    const BorderSide(color: PosPalette.border),
-                                padding: EdgeInsets.zero,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                        for (var i = 0; i < order.items.length; i++)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              border: i == 0
+                                  ? null
+                                  : const Border(
+                                      top: BorderSide(color: PosPalette.divider),
+                                    ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        '${order.items[i].quantity}x ${order.items[i].menuName}',
+                                        style: const TextStyle(
+                                          color: PosPalette.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      if (order.items[i].note
+                                          .trim()
+                                          .isNotEmpty) ...<Widget>[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          'Catatan: ${order.items[i].note}',
+                                          style: const TextStyle(
+                                            color: PosPalette.orange,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              child: const Text(
-                                'Unduh PNG',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
+                                const SizedBox(width: 12),
+                                Text(
+                                  formatRupiah(order.items[i].lineTotal),
+                                  style: const TextStyle(
+                                    color: PosPalette.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: SizedBox(
-                            height: 34,
-                            child: OutlinedButton(
-                              onPressed: () => _showFeedback(
-                                'Mengirim QR ${tb.tableLabel} ke antrean cetak printer.',
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor: PosPalette.elevated,
-                                foregroundColor: PosPalette.textPrimary,
-                                side:
-                                    const BorderSide(color: PosPalette.border),
-                                padding: EdgeInsets.zero,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                              child: const Text(
-                                'Cetak QR',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
                       ],
                     ),
-                  ],
+                  ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: PosPalette.elevated,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: PosPalette.border),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      const Text(
+                        'Total Pembayaran',
+                        style: TextStyle(
+                          color: PosPalette.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        formatRupiah(order.totalAmount),
+                        style: TextStyle(
+                          color: order.isCancelled
+                              ? PosPalette.redText
+                              : PosPalette.orange,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          decoration: order.isCancelled
+                              ? TextDecoration.lineThrough
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              );
-            },
+                if (order.isCancelled) ...<Widget>[
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Transaksi ini telah dibatalkan dan tidak dihitung dalam total omzet harian.',
+                    style: TextStyle(
+                      color: PosPalette.redText,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          if (!order.isCancelled)
+            OutlinedButton.icon(
+              key: const ValueKey<String>('pos_cancel_order_btn'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: PosPalette.redText,
+                side: const BorderSide(color: PosPalette.redBorder),
+                backgroundColor: PosPalette.redBg,
+              ),
+              icon: const Icon(Icons.cancel_outlined, size: 16),
+              label: const Text(
+                'Batalkan Transaksi',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PosPalette.elevated,
+              foregroundColor: PosPalette.textPrimary,
+            ),
+            child: const Text(
+              'Tutup',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
         ],
       ),
+    );
+
+    if (shouldCancel != true || !mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: PosPalette.border),
+        ),
+        title: Text(
+          'Konfirmasi Pembatalan ${order.displayOrderCode}',
+          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+        ),
+        content: const Text(
+          'Yakin ingin membatalkan transaksi ini? Nominal transaksi akan dikurangi dari total omzet harian dan tiket aktif di layar dapur (KDS) akan otomatis dihapus.',
+          style: TextStyle(
+            color: PosPalette.textSecondary,
+            fontSize: 13,
+            height: 1.45,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Kembali'),
+          ),
+          ElevatedButton(
+            key: const ValueKey<String>('pos_confirm_cancel_order_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: PosPalette.redSolid,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text(
+              'Ya, Batalkan Transaksi',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      await _cancelOrder(order);
+    }
+  }
+
+  Future<void> _exportDailyReportCsv(List<PosOrder> dayOrders) async {
+    final buffer = StringBuffer(
+      'Waktu,No Order,Pelanggan,Meja,Metode,Status,Total,Rincian Menu\n',
+    );
+    for (final o in dayOrders) {
+      final itemsSummary = o.items
+          .map((e) => '${e.quantity}x ${e.menuName}')
+          .join(' | ')
+          .replaceAll(',', ';');
+      buffer.writeln(
+        '${o.formattedTime},${o.displayOrderCode},"${o.customerName}","${o.tableLabel}",${o.isQris ? "QRIS" : "TUNAI"},${o.status},${o.totalAmount},"$itemsSummary"',
+      );
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) return;
+    _showFeedback(
+      'Data CSV laporan (${_formatReportDate(_selectedReportDate)}) disalin ke clipboard.',
     );
   }
 
@@ -2212,11 +3952,26 @@ class _PosShellScreenState extends State<PosShellScreen> {
   // LAYAR 5: KITCHEN SYNCH — Laporan Penjualan Harian
   // ===========================================================================
   Widget _buildDailyReportScreen() {
-    final extraRevenue = _completedOrders
-        .skip(6)
-        .fold<int>(0, (sum, o) => sum + o.totalAmount);
-    final totalOmzet = 2480000 + extraRevenue;
-    final totalOrders = 34 + (_completedOrders.length - 6).clamp(0, 999);
+    final dayOrders = _completedOrders
+        .where((o) => _isSameCalendarDay(o.createdAt, _selectedReportDate))
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final activeOrders = dayOrders.where((o) => !o.isCancelled).toList();
+    final cancelledCount = dayOrders.length - activeOrders.length;
+    final totalOmzet = activeOrders.fold<int>(
+      0,
+      (sum, o) => sum + o.totalAmount,
+    );
+    final totalOrders = activeOrders.length;
+
+    final qrisOrders = activeOrders.where((o) => o.isQris).toList();
+    final tunaiOrders = activeOrders.where((o) => !o.isQris).toList();
+    final totalQrisAmount =
+        qrisOrders.fold<int>(0, (sum, o) => sum + o.totalAmount);
+    final totalTunaiAmount =
+        tunaiOrders.fold<int>(0, (sum, o) => sum + o.totalAmount);
+    final isViewingToday = _isToday(_selectedReportDate);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -2225,58 +3980,166 @@ class _PosShellScreenState extends State<PosShellScreen> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Expanded(
-                child: Text(
-                  'Laporan Penjualan & Performa Outlet',
-                  style: TextStyle(
-                    color: PosPalette.textPrimary,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text(
+                      'Laporan Penjualan Harian',
+                      style: TextStyle(
+                        color: PosPalette.textPrimary,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: <Widget>[
+                        const Flexible(
+                          child: Text(
+                            'Menampilkan transaksi selesai (COMPLETED) & dibatalkan. Klik baris untuk detail.',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: PosPalette.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        if (_activeOrders.isNotEmpty) ...<Widget>[
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () => setState(
+                              () => _activeTab = PosNavTab.qrVerification,
+                            ),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: PosPalette.orangeSoftBg,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: PosPalette.orangeBorder,
+                                ),
+                              ),
+                              child: Text(
+                                '${_activeOrders.length} masih diproses →',
+                                style: const TextStyle(
+                                  color: PosPalette.orange,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
                 ),
               ),
+              // Navigasi Hari: Back / Tanggal / Next
               Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                height: 38,
                 decoration: BoxDecoration(
                   color: PosPalette.surface,
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: PosPalette.border),
                 ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: _selectedDateRange,
-                    dropdownColor: PosPalette.surface,
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 16,
-                      color: PosPalette.textSecondary,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    IconButton(
+                      key: const ValueKey<String>('report_prev_day_btn'),
+                      tooltip: 'Hari Sebelumnya (Back)',
+                      onPressed: () => _shiftReportDate(-1),
+                      icon: const Icon(
+                        Icons.chevron_left_rounded,
+                        size: 20,
+                        color: PosPalette.textPrimary,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      constraints: const BoxConstraints(minWidth: 36),
                     ),
-                    style: const TextStyle(
-                      color: PosPalette.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                    Container(width: 1, height: 22, color: PosPalette.divider),
+                    InkWell(
+                      onTap: _pickReportDate,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.calendar_today_rounded,
+                              size: 13.5,
+                              color: PosPalette.orange,
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              _formatReportDate(_selectedReportDate),
+                              key: const ValueKey<String>('report_date_label'),
+                              style: const TextStyle(
+                                color: PosPalette.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    items: const <String>[
-                      'Hari Ini • 8 Des 2026',
-                      '7 Hari Terakhir',
-                      'Bulan Ini',
-                    ]
-                        .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _selectedDateRange = v);
-                    },
-                  ),
+                    Container(width: 1, height: 22, color: PosPalette.divider),
+                    IconButton(
+                      key: const ValueKey<String>('report_next_day_btn'),
+                      tooltip: 'Hari Berikutnya (Next)',
+                      onPressed:
+                          isViewingToday ? null : () => _shiftReportDate(1),
+                      icon: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: isViewingToday
+                            ? PosPalette.textSecondary.withValues(alpha: 0.35)
+                            : PosPalette.textPrimary,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      constraints: const BoxConstraints(minWidth: 36),
+                    ),
+                  ],
                 ),
               ),
+              if (!isViewingToday) ...<Widget>[
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 38,
+                  child: OutlinedButton(
+                    onPressed: () =>
+                        setState(() => _selectedReportDate = DateTime.now()),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: PosPalette.orangeSoftBg,
+                      foregroundColor: PosPalette.orange,
+                      side: const BorderSide(color: PosPalette.orangeBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                    ),
+                    child: const Text(
+                      'Hari Ini',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 10),
               SizedBox(
-                height: 36,
+                height: 38,
                 child: OutlinedButton.icon(
-                  onPressed: () => _showFeedback(
-                    'Laporan penjualan ($_selectedDateRange) berhasil diekspor ke CSV.',
-                  ),
+                  onPressed: () => _exportDailyReportCsv(dayOrders),
                   style: OutlinedButton.styleFrom(
                     backgroundColor: PosPalette.surface,
                     foregroundColor: PosPalette.textPrimary,
@@ -2296,39 +4159,45 @@ class _PosShellScreenState extends State<PosShellScreen> {
           ),
           const SizedBox(height: 18),
 
-          // 4 KPI Metric Cards
+          // 4 KPI Metric Cards (Total Omzet, Total Transaksi, Total Uang QRIS, Total Uang Tunai)
           Row(
             children: <Widget>[
               Expanded(
                 child: _KpiCard(
-                  label: 'Total Omzet Hari Ini',
+                  label: 'Total Omzet Harian',
                   value: formatRupiah(totalOmzet),
                   valueColor: PosPalette.textPrimary,
+                  subtitle: cancelledCount > 0
+                      ? '$totalOrders transaksi aktif • $cancelledCount dibatalkan'
+                      : '$totalOrders transaksi aktif',
                 ),
               ),
               const SizedBox(width: 14),
               Expanded(
                 child: _KpiCard(
-                  label: 'Total Transaksi Selesai',
+                  label: 'Total Transaksi',
                   value: '$totalOrders Pesanan',
                   valueColor: PosPalette.textPrimary,
+                  subtitle:
+                      '${qrisOrders.length} QRIS • ${tunaiOrders.length} Tunai',
                 ),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: _KpiCard(
-                  label: 'Pembayaran QRIS vs Tunai',
-                  value: '62% QRIS • 38% Tunai',
+                  label: 'Total Pembayaran QRIS',
+                  value: formatRupiah(totalQrisAmount),
                   valueColor: PosPalette.orange,
-                  valueFontSize: 16.5,
+                  subtitle: '${qrisOrders.length} transaksi melalui QRIS',
                 ),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: _KpiCard(
-                  label: 'Rata-rata Waktu Penyajian',
-                  value: '08:40 menit',
+                  label: 'Total Pembayaran Tunai',
+                  value: formatRupiah(totalTunaiAmount),
                   valueColor: PosPalette.green,
+                  subtitle: '${tunaiOrders.length} transaksi melalui Tunai',
                 ),
               ),
             ],
@@ -2354,117 +4223,190 @@ class _PosShellScreenState extends State<PosShellScreen> {
                     color: PosPalette.elevated,
                     child: const Row(
                       children: <Widget>[
-                        SizedBox(width: 80, child: _TableHead('WAKTU')),
+                        SizedBox(width: 68, child: _TableHead('WAKTU')),
                         Expanded(flex: 2, child: _TableHead('NO. ORDER')),
-                        Expanded(flex: 3, child: _TableHead('TIPE & MEJA')),
-                        Expanded(flex: 2, child: _TableHead('METODE BAYAR')),
-                        Expanded(flex: 2, child: _TableHead('STATUS DAPUR')),
+                        Expanded(flex: 2, child: _TableHead('TIPE & MEJA')),
+                        Expanded(flex: 3, child: _TableHead('PESANAN')),
+                        Expanded(flex: 2, child: _TableHead('METODE')),
+                        Expanded(flex: 2, child: _TableHead('STATUS')),
                         Expanded(
                           flex: 2,
-                          child: _TableHead('TOTAL NOMINAL', alignRight: true),
+                          child: _TableHead('NOMINAL', alignRight: true),
+                        ),
+                        SizedBox(
+                          width: 78,
+                          child: _TableHead('AKSI', alignRight: true),
                         ),
                       ],
                     ),
                   ),
-                  for (var i = 0; i < _completedOrders.length; i++)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          top: BorderSide(
-                            color: i == 0
-                                ? PosPalette.border
-                                : PosPalette.divider,
+                  if (dayOrders.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 40),
+                      child: Center(
+                        child: Text(
+                          'Belum Ada Transaksi pada ${_formatReportDate(_selectedReportDate)}',
+                          style: const TextStyle(
+                            color: PosPalette.textSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
-                      child: Row(
-                        children: <Widget>[
-                          SizedBox(
-                            width: 80,
-                            child: Text(
-                              _completedOrders[i].formattedTime,
-                              style: const TextStyle(
-                                color: PosPalette.textSecondary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
+                    ),
+                  for (var i = 0; i < dayOrders.length; i++)
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        key: ValueKey<String>(
+                          'report_order_row_${dayOrders[i].id}',
+                        ),
+                        onTap: () => _openOrderDetailDialog(dayOrders[i]),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 13,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(
+                                color: i == 0
+                                    ? PosPalette.border
+                                    : PosPalette.divider,
                               ),
                             ),
                           ),
-                          Expanded(
-                            flex: 2,
-                            child: Text(
-                              _completedOrders[i].displayOrderCode,
-                              style: const TextStyle(
-                                color: PosPalette.textPrimary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 3,
-                            child: Text(
-                              _completedOrders[i].tableLabel,
-                              style: const TextStyle(
-                                color: PosPalette.textPrimary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: _PaymentMethodBadge(
-                                method: _completedOrders[i].paymentMethod,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: PosPalette.greenBg,
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: Border.all(
-                                    color: PosPalette.greenBorder,
-                                  ),
-                                ),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 68,
                                 child: Text(
-                                  _completedOrders[i].status,
+                                  dayOrders[i].formattedTime,
                                   style: const TextStyle(
-                                    color: PosPalette.green,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
+                                    color: PosPalette.textSecondary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
-                          Expanded(
-                            flex: 2,
-                            child: Text(
-                              formatRupiah(_completedOrders[i].totalAmount),
-                              textAlign: TextAlign.right,
-                              style: const TextStyle(
-                                color: PosPalette.textPrimary,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  dayOrders[i].displayOrderCode,
+                                  style: TextStyle(
+                                    color: dayOrders[i].isCancelled
+                                        ? PosPalette.textSecondary
+                                        : PosPalette.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    decoration: dayOrders[i].isCancelled
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                  ),
+                                ),
                               ),
-                            ),
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  dayOrders[i].tableLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: PosPalette.textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Text(
+                                  dayOrders[i].items.isEmpty
+                                      ? '-'
+                                      : dayOrders[i]
+                                          .items
+                                          .map(
+                                            (it) =>
+                                                '${it.quantity}x ${it.menuName}',
+                                          )
+                                          .join(', '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: PosPalette.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: _PaymentMethodBadge(
+                                    method: dayOrders[i].paymentMethod,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: _OrderStatusBadge(order: dayOrders[i]),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  formatRupiah(dayOrders[i].totalAmount),
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                    color: dayOrders[i].isCancelled
+                                        ? PosPalette.textSecondary
+                                        : PosPalette.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    decoration: dayOrders[i].isCancelled
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 78,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: OutlinedButton(
+                                    onPressed: () =>
+                                        _openOrderDetailDialog(dayOrders[i]),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: PosPalette.elevated,
+                                      foregroundColor: PosPalette.textPrimary,
+                                      side: const BorderSide(
+                                        color: PosPalette.border,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: const Size(0, 28),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Detail',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                 ],
@@ -2795,13 +4737,13 @@ class _KpiCard extends StatelessWidget {
     required this.label,
     required this.value,
     required this.valueColor,
-    this.valueFontSize = 20,
+    this.subtitle,
   });
 
   final String label;
   final String value;
   final Color valueColor;
-  final double valueFontSize;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
@@ -2832,11 +4774,108 @@ class _KpiCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: valueColor,
-              fontSize: valueFontSize,
+              fontSize: 20,
               fontWeight: FontWeight.w800,
             ),
           ),
+          if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 5),
+            Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: PosPalette.textSecondary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _OrderStatusBadge extends StatelessWidget {
+  const _OrderStatusBadge({required this.order});
+
+  final PosOrder order;
+
+  @override
+  Widget build(BuildContext context) {
+    final upper = order.status.toUpperCase();
+    late final Color bg;
+    late final Color border;
+    late final Color text;
+    late final String label;
+
+    if (order.isCancelled) {
+      bg = PosPalette.redBg;
+      border = PosPalette.redBorder;
+      text = PosPalette.redText;
+      label = 'DIBATALKAN';
+    } else if (upper == 'COMPLETED') {
+      bg = PosPalette.greenBg;
+      border = PosPalette.greenBorder;
+      text = PosPalette.green;
+      label = 'SELESAI';
+    } else if (upper == 'COOKING') {
+      bg = PosPalette.orangeSoftBg;
+      border = PosPalette.orangeBorder;
+      text = PosPalette.orange;
+      label = 'DIMASAK';
+    } else {
+      bg = PosPalette.elevated;
+      border = PosPalette.border;
+      text = PosPalette.textSecondary;
+      label = 'ANTRIAN';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: text,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+}
+
+class _ItemDivisionTag extends StatelessWidget {
+  const _ItemDivisionTag({required this.item});
+
+  final PosOrderItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final isBar = item.isDrinkOrBar;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: isBar ? PosPalette.orangeSoftBg : PosPalette.elevated,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: isBar ? PosPalette.orangeBorder : PosPalette.border,
+        ),
+      ),
+      child: Text(
+        isBar ? 'BAR • INFO BARISTA' : 'DAPUR KDS',
+        style: TextStyle(
+          color: isBar ? PosPalette.orange : PosPalette.textSecondary,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.3,
+        ),
       ),
     );
   }

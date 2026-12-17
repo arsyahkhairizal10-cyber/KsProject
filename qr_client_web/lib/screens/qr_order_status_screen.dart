@@ -31,6 +31,7 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
   late QrSubmittedOrder _order;
   late final AnimationController _pulseController;
   StreamSubscription<QrOrderStatusEvent>? _statusSub;
+  Timer? _statusPollTimer;
 
   @override
   void initState() {
@@ -58,14 +59,33 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                   event.estimatedWaitMinutes ?? _order.estimatedWaitMinutes,
             );
           });
+          if (_order.stage == QrOrderStage.ready) {
+            _statusPollTimer?.cancel();
+          }
         }
       },
     );
+
+    if (widget.orderService.enableNetwork &&
+        _order.stage != QrOrderStage.ready) {
+      _statusPollTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+        if (!mounted || _order.stage == QrOrderStage.ready) return;
+        final refreshed = await widget.orderService.refreshOrderStatus(_order);
+        if (!mounted) return;
+        if (refreshed.stage != _order.stage) {
+          setState(() => _order = refreshed);
+          if (refreshed.stage == QrOrderStage.ready) {
+            _statusPollTimer?.cancel();
+          }
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _statusSub?.cancel();
+    _statusPollTimer?.cancel();
     _pulseController.dispose();
     super.dispose();
   }
@@ -171,7 +191,7 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                                 ? 'Siap Disajikan'
                                 : (_order.estimatedWaitMinutes > 0
                                     ? '~${_order.estimatedWaitMinutes} Menit'
-                                    : _order.stage.shortTitle),
+                                    : _order.effectiveStageLabel),
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: QrAppPalette.primaryOrange,
@@ -228,10 +248,14 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                         children: <Widget>[
                           _StatusTrackerStep(
                             title: isPaid
-                                ? 'Pembayaran Terverifikasi'
+                                ? (_order.paymentMethod == QrPaymentMethod.qris
+                                    ? 'Pembayaran QRIS Terverifikasi Otomatis'
+                                    : 'Pembayaran Terverifikasi')
                                 : 'Menunggu Pembayaran',
                             subtitle: isPaid
-                                ? '${_formatTime(_order.createdAt)} • Pay-First Gate selesai'
+                                ? (_order.paymentMethod == QrPaymentMethod.qris
+                                    ? '${_formatTime(_order.createdAt)} • Dana masuk ke rekening toko & otomatis tercatat di POS'
+                                    : '${_formatTime(_order.createdAt)} • Pembayaran selesai dikonfirmasi')
                                 : 'Menunggu konfirmasi pembayaran pesanan Anda',
                             state: currentStep >= 1
                                 ? _StepVisualState.completed
@@ -240,10 +264,14 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                             showConnector: true,
                           ),
                           _StatusTrackerStep(
-                            title: 'Diterima Dapur',
-                            subtitle: _order.stationSummary.isNotEmpty
-                                ? 'Diteruskan ke ${_order.stationSummary}'
-                                : 'Tiket pesanan masuk ke antrean dapur',
+                            title: _order.isBarOnly
+                                ? 'Diterima Area Bar'
+                                : 'Diterima Dapur',
+                            subtitle: _order.isBarOnly
+                                ? 'Pesanan minuman diteruskan langsung ke Barista (tanpa antrean dapur)'
+                                : (_order.stationSummary.isNotEmpty
+                                    ? 'Diteruskan ke ${_order.stationSummary}'
+                                    : 'Tiket pesanan masuk ke antrean dapur'),
                             state: currentStep > 1
                                 ? _StepVisualState.completed
                                 : (currentStep == 1
@@ -253,8 +281,12 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                             showConnector: true,
                           ),
                           _StatusTrackerStep(
-                            title: 'Sedang Dimasak',
-                            subtitle: 'Koki sedang menyiapkan pesanan Anda',
+                            title: _order.isBarOnly
+                                ? 'Sedang Disiapkan di Bar'
+                                : 'Sedang Dimasak di Dapur',
+                            subtitle: _order.isBarOnly
+                                ? 'Barista sedang meracik minuman pesanan Anda'
+                                : 'Koki sedang menyiapkan makanan pesanan Anda',
                             state: currentStep > 2
                                 ? _StepVisualState.completed
                                 : (currentStep == 2
@@ -275,6 +307,42 @@ class _QrOrderStatusScreenState extends State<QrOrderStatusScreen>
                             pulseAnimation: _pulseController,
                             showConnector: false,
                           ),
+                          if (_order.hasBarItems && !_order.isBarOnly) ...<Widget>[
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: QrAppPalette.darkElevated,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: QrAppPalette.darkBorder,
+                                ),
+                              ),
+                              child: const Row(
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.local_cafe_rounded,
+                                    size: 14,
+                                    color: QrAppPalette.primaryOrange,
+                                  ),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Item minuman disiapkan langsung di area Bar, sementara makanan diproses di layar Dapur.',
+                                      style: TextStyle(
+                                        color: QrAppPalette.darkTextSecondary,
+                                        fontSize: 11.5,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

@@ -6,6 +6,7 @@ import '../models/qr_models.dart';
 import '../services/qr_order_service.dart';
 import '../theme/qr_theme.dart';
 import '../widgets/qris_code_box.dart';
+import '../widgets/slide_to_confirm.dart';
 
 /// **LAYAR 3: PEMBAYARAN QRIS / TAGIHAN KASIR (`KITCHEN SYNCH — Pembayaran`)**
 ///
@@ -32,7 +33,17 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
 
   StreamSubscription<QrOrderStatusEvent>? _statusSub;
   Timer? _expiryTimer;
+  Timer? _autoPollTimer;
+  bool _hasPopped = false;
   late int _remainingSeconds;
+
+  void _completeIfPaid(QrSubmittedOrder updated) {
+    if (!mounted || _hasPopped || !updated.isPaid) return;
+    _hasPopped = true;
+    _autoPollTimer?.cancel();
+    _expiryTimer?.cancel();
+    Navigator.of(context).pop(updated);
+  }
 
   @override
   void initState() {
@@ -57,13 +68,27 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
           );
           _order = updated;
           if (updated.isPaid) {
-            Navigator.of(context).pop(updated);
+            _completeIfPaid(updated);
           } else {
             setState(() {});
           }
         }
       },
     );
+
+    // Polling otomatis setiap 3 detik agar ketika dana QRIS masuk ke rekening toko
+    // melalui webhook bank/payment gateway, layar langsung lanjut otomatis tanpa tunggu kasir.
+    if (widget.orderService.enableNetwork) {
+      _autoPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+        if (!mounted || _hasPopped || _isChecking) return;
+        final refreshed = await widget.orderService.refreshOrderStatus(_order);
+        if (!mounted || _hasPopped) return;
+        if (refreshed.isPaid) {
+          _order = refreshed;
+          _completeIfPaid(refreshed);
+        }
+      });
+    }
 
     if (_remainingSeconds > 0) {
       _expiryTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -81,6 +106,7 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
   void dispose() {
     _statusSub?.cancel();
     _expiryTimer?.cancel();
+    _autoPollTimer?.cancel();
     super.dispose();
   }
 
@@ -90,13 +116,16 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
     return '$mm:$ss';
   }
 
-  Future<void> _checkPaymentStatus() async {
-    if (_isChecking) return;
+  Future<void> _confirmOrCheckPayment() async {
+    if (_isChecking || _hasPopped) return;
     setState(() {
       _isChecking = true;
     });
 
-    final refreshed = await widget.orderService.refreshOrderStatus(_order);
+    final isQris = _order.paymentMethod == QrPaymentMethod.qris;
+    final refreshed = isQris
+        ? await widget.orderService.verifyQrisSettlement(_order)
+        : await widget.orderService.refreshOrderStatus(_order);
     if (!mounted) return;
 
     setState(() {
@@ -104,7 +133,32 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
       _isChecking = false;
     });
 
-    Navigator.of(context).pop(refreshed);
+    if (refreshed.isPaid) {
+      _completeIfPaid(refreshed);
+    } else {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: QrAppPalette.darkSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: const BorderSide(color: QrAppPalette.primaryOrange),
+            ),
+            content: Text(
+              isQris
+                  ? 'Dana QRIS belum terdeteksi masuk ke rekening toko. Silakan selesaikan pembayaran lalu geser kembali.'
+                  : 'Pembayaran tunai belum dikonfirmasi kasir. Tunjukkan kode tagihan di kasir.',
+              style: const TextStyle(
+                color: QrAppPalette.darkTextPrimary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        );
+    }
   }
 
   @override
@@ -260,6 +314,61 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
                         const SizedBox(height: 14),
 
                         if (isQris) ...<Widget>[
+                          // Info Rekening Toko yang Terhubung ke QRIS
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: QrAppPalette.statusGreenBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: QrAppPalette.statusGreenBorder,
+                              ),
+                            ),
+                            child: Column(
+                              children: <Widget>[
+                                const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.verified_user_rounded,
+                                      size: 14,
+                                      color: QrAppPalette.statusGreen,
+                                    ),
+                                    SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'TERHUBUNG LANGSUNG KE REKENING TOKO',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: QrAppPalette.statusGreen,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.4,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _order.effectiveMerchantBank.displaySummary(
+                                    _order.session.outletName,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: QrAppPalette.darkTextPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -284,13 +393,15 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
                             key: const ValueKey<String>('qris_matrix_box'),
                             qrisPayload: _order.qrisPayload,
                             qrisImageUrl: _order.qrisImageUrl,
-                            size: 200,
+                            size: 204,
                           ),
-                          const SizedBox(height: 18),
-                          const Text(
-                            'Pindai kode QRIS menggunakan aplikasi m-Banking atau e-Wallet Anda. Tiket otomatis masuk ke layar dapur setelah pembayaran terverifikasi.',
+                          const SizedBox(height: 16),
+                          Text(
+                            _order.isBarOnly
+                                ? 'Pindai QRIS dengan m-Banking/e-Wallet Anda — nominal ${formatRupiah(_order.totalAmount)} otomatis terisi. Begitu dana masuk, pesanan langsung muncul di POS Kasir & disiapkan di Bar.'
+                                : 'Pindai QRIS dengan m-Banking/e-Wallet Anda — nominal ${formatRupiah(_order.totalAmount)} otomatis terisi. Begitu dana masuk, pesanan langsung muncul di POS Kasir & otomatis diteruskan ke Dapur.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(
+                            style: const TextStyle(
                               color: QrAppPalette.darkTextSecondary,
                               fontSize: 12.5,
                               height: 1.45,
@@ -346,7 +457,7 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
                 ),
               ),
 
-              // Tombol Bawah: Cek Status Pembayaran
+              // Slide-to-Confirm Bawah (pengganti button konfirmasi pembayaran)
               Container(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                 decoration: const BoxDecoration(
@@ -355,38 +466,16 @@ class _QrPaymentScreenState extends State<QrPaymentScreen> {
                     top: BorderSide(color: QrAppPalette.darkBorder),
                   ),
                 ),
-                child: SizedBox(
-                  height: 50,
-                  child: ElevatedButton(
-                    key: const ValueKey<String>('confirm_payment_button'),
-                    onPressed: _isChecking ? null : _checkPaymentStatus,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: QrAppPalette.primaryOrange,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shadowColor: Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          QrAppPalette.cardRadius,
-                        ),
-                      ),
-                      textStyle: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    child: _isChecking
-                        ? const SizedBox(
-                            width: 19,
-                            height: 19,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.2,
-                              valueColor:
-                                  AlwaysStoppedAnimation<Color>(Colors.white),
-                            ),
-                          )
-                        : const Text('Cek Status Pembayaran'),
-                  ),
+                child: QrSlideToConfirm(
+                  key: const ValueKey<String>('confirm_payment_button'),
+                  enabled: !_isChecking,
+                  isLoading: _isChecking,
+                  resetAfterConfirm: true,
+                  label: isQris
+                      ? 'Geser Konfirmasi Bayar QRIS'
+                      : 'Geser Cek Status Pembayaran',
+                  confirmedLabel: 'Memverifikasi Pembayaran...',
+                  onConfirmed: _confirmOrCheckPayment,
                 ),
               ),
             ],

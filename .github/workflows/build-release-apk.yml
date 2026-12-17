@@ -1,0 +1,79 @@
+name: Build & Release Android APKs (KITCHEN SYNCH)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apks:
+    name: Build POS & KDS Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build POS Kasir Release APK
+        working-directory: pos_admin_tablet
+        run: |
+          flutter pub get
+          flutter build apk --release --android-skip-build-dependency-validation
+          mkdir -p ../release_apks
+          cp build/app/outputs/flutter-apk/app-release.apk ../release_apks/KITCHEN_SYNCH_POS_v1.0.apk
+
+      - name: Build KDS Dapur Release APK
+        working-directory: kds_kitchen_tablet
+        run: |
+          flutter pub get
+          flutter build apk --release --android-skip-build-dependency-validation
+          mkdir -p ../release_apks
+          cp build/app/outputs/flutter-apk/app-release.apk ../release_apks/KITCHEN_SYNCH_KDS_v1.0.apk
+
+      - name: Upload POS APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KITCHEN_SYNCH_POS_v1.0
+          path: release_apks/KITCHEN_SYNCH_POS_v1.0.apk
+          retention-days: 90
+
+      - name: Upload KDS APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KITCHEN_SYNCH_KDS_v1.0
+          path: release_apks/KITCHEN_SYNCH_KDS_v1.0.apk
+          retention-days: 90
+
+      - name: Publish APKs to GitHub Releases (v1.0.0)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: KITCHEN SYNCH v1.0.0 — Android Release APKs (POS & KDS)
+          body: |
+            Rilis instalasi Android (.apk) untuk ekosistem **KITCHEN SYNCH (WBS 1.5.1)**:
+            - `KITCHEN_SYNCH_POS_v1.0.apk` — Aplikasi Tablet/HP Kasir POS & Admin
+            - `KITCHEN_SYNCH_KDS_v1.0.apk` — Aplikasi Tablet KDS Dapur
+
+            **Cara Instal di Tablet / HP Android:**
+            1. Unduh file `.apk` sesuai peran perangkat.
+            2. Ketuk file `.apk`, izinkan *Install unknown apps*, lalu klik **Instal**.
+            3. Buka aplikasi → ketuk ikon `<->` di pojok kanan atas layar login → masukkan URL server backend (`http://<IP-Server>:3000` atau URL HTTPS backend) → login dengan Kode Toko & PIN 4 digit.
+          files: |
+            release_apks/KITCHEN_SYNCH_POS_v1.0.apk
+            release_apks/KITCHEN_SYNCH_KDS_v1.0.apk

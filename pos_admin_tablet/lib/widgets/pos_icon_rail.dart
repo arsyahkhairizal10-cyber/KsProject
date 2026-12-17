@@ -10,15 +10,15 @@ class PosIconRail extends StatelessWidget {
     required this.activeTab,
     required this.onSelectTab,
     required this.pendingQrCount,
-    this.onTapLock,
     this.onTapSettings,
   });
 
   final PosNavTab activeTab;
   final ValueChanged<PosNavTab> onSelectTab;
   final int pendingQrCount;
-  final VoidCallback? onTapLock;
   final VoidCallback? onTapSettings;
+
+  static const String _logoAssetPath = 'assets/images/logo_usaha.png';
 
   IconData _iconFor(PosNavTab tab) {
     switch (tab) {
@@ -46,19 +46,35 @@ class PosIconRail extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
         children: <Widget>[
-          // Brand Orange Square Logo
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: PosPalette.orange,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            alignment: Alignment.center,
-            child: const Icon(
-              Icons.restaurant_rounded,
-              color: Color(0xFF0B0C0E),
-              size: 22,
+          // Logo Usaha (fallback ke ikon default jika logo_usaha.png belum dimasukkan)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Image.asset(
+              _logoAssetPath,
+              key: const ValueKey<String>('pos_rail_brand_logo'),
+              width: 44,
+              height: 44,
+              fit: BoxFit.contain,
+              errorBuilder: (
+                BuildContext context,
+                Object error,
+                StackTrace? stackTrace,
+              ) {
+                return Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: PosPalette.orange,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    Icons.restaurant_rounded,
+                    color: Color(0xFF0B0C0E),
+                    size: 22,
+                  ),
+                );
+              },
             ),
           ),
           const SizedBox(height: 18),
@@ -142,13 +158,7 @@ class PosIconRail extends StatelessWidget {
 
           const Spacer(),
 
-          // Bottom Lock & Settings Icon Buttons
-          _BottomRailButton(
-            icon: Icons.lock_outline_rounded,
-            tooltip: 'Kunci Kasir',
-            onTap: onTapLock,
-          ),
-          const SizedBox(height: 10),
+          // Bottom Settings Icon Button
           _BottomRailButton(
             icon: Icons.settings_outlined,
             tooltip: 'Pengaturan Outlet',

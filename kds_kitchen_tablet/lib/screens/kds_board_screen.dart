@@ -72,6 +72,7 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
   bool _isLoading = true;
   bool _isSocketConnected = false;
   bool _soundEnabled = true;
+  bool _showAllDaySummary = false;
   String _selectedStationCode = 'ALL';
   KdsStatusFilter _selectedFilter = KdsStatusFilter.all;
 
@@ -186,35 +187,51 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     _orderNewSub = _socketService.onOrderNew.listen(
       (KitchenTicket incoming) {
         if (!mounted) return;
-        _apiService.upsertCachedTicket(incoming);
+        if (incoming.isCancelled) {
+          setState(() {
+            _tickets = _tickets
+                .where(
+                  (KitchenTicket t) =>
+                      t.id != incoming.id && t.orderCode != incoming.orderCode,
+                )
+                .toList();
+          });
+          return;
+        }
+        final kitchenTicket = incoming.withoutBarDrinkItems();
+        if (kitchenTicket == null) return;
+
+        _apiService.upsertCachedTicket(kitchenTicket);
         var isNewTicket = false;
         var isNewlyOverdue = false;
 
         setState(() {
           final index = _tickets.indexWhere(
             (KitchenTicket t) =>
-                t.id == incoming.id || t.orderCode == incoming.orderCode,
+                t.id == kitchenTicket.id ||
+                t.orderCode == kitchenTicket.orderCode,
           );
           final next = List<KitchenTicket>.from(_tickets);
-          if (incoming.isCompleted) {
+          if (kitchenTicket.isCompleted) {
             if (index != -1) {
               next.removeAt(index);
             }
             _completedHistory = <KitchenTicket>[
-              incoming,
-              ..._completedHistory
-                  .where((KitchenTicket h) => h.orderCode != incoming.orderCode),
+              kitchenTicket,
+              ..._completedHistory.where(
+                (KitchenTicket h) => h.orderCode != kitchenTicket.orderCode,
+              ),
             ];
           } else if (index != -1) {
-            next[index] = incoming;
+            next[index] = kitchenTicket;
           } else {
-            next.insert(0, incoming);
+            next.insert(0, kitchenTicket);
             isNewTicket = true;
           }
 
-          if (incoming.isOverdue &&
-              !_alertedOverdueCodes.contains(incoming.orderCode)) {
-            _alertedOverdueCodes.add(incoming.orderCode);
+          if (kitchenTicket.isOverdue &&
+              !_alertedOverdueCodes.contains(kitchenTicket.orderCode)) {
+            _alertedOverdueCodes.add(kitchenTicket.orderCode);
             isNewlyOverdue = true;
           }
           _tickets = next;
@@ -233,7 +250,19 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     _orderStatusSub = _socketService.onOrderStatusUpdated.listen(
       (KitchenTicket incoming) {
         if (!mounted) return;
-        _apiService.upsertCachedTicket(incoming);
+        if (incoming.isCancelled) {
+          setState(() {
+            _tickets = _tickets
+                .where(
+                  (KitchenTicket t) =>
+                      t.id != incoming.id && t.orderCode != incoming.orderCode,
+                )
+                .toList();
+          });
+          return;
+        }
+
+        final kitchenTicket = incoming.withoutBarDrinkItems();
         setState(() {
           final index = _tickets.indexWhere(
             (KitchenTicket t) =>
@@ -244,15 +273,23 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
             if (index != -1) {
               next.removeAt(index);
             }
-            _completedHistory = <KitchenTicket>[
-              incoming,
-              ..._completedHistory
-                  .where((KitchenTicket h) => h.orderCode != incoming.orderCode),
-            ];
-          } else if (index != -1) {
-            next[index] = incoming;
-          } else {
-            next.insert(0, incoming);
+            if (kitchenTicket != null || index != -1) {
+              final doneTicket = kitchenTicket ?? incoming;
+              _apiService.upsertCachedTicket(doneTicket);
+              _completedHistory = <KitchenTicket>[
+                doneTicket,
+                ..._completedHistory.where(
+                  (KitchenTicket h) => h.orderCode != doneTicket.orderCode,
+                ),
+              ];
+            }
+          } else if (kitchenTicket != null) {
+            _apiService.upsertCachedTicket(kitchenTicket);
+            if (index != -1) {
+              next[index] = kitchenTicket;
+            } else {
+              next.insert(0, kitchenTicket);
+            }
           }
           _tickets = next;
         });
@@ -317,9 +354,13 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
 
     if (!mounted) return;
     final fetchedTickets = (results[0] as List<KitchenTicket>)
-        .where((KitchenTicket t) => !t.isCompleted)
+        .where((KitchenTicket t) => !t.isCompleted && !t.isCancelled)
+        .map((KitchenTicket t) => t.withoutBarDrinkItems())
+        .whereType<KitchenTicket>()
         .toList(growable: false);
-    final fetchedStations = results[1] as List<KitchenStationOption>;
+    final fetchedStations = (results[1] as List<KitchenStationOption>)
+        .where((KitchenStationOption s) => !s.isBarOrDrinkStation)
+        .toList(growable: false);
     final fetchedMenus = results[2] as List<KitchenMenuStock>;
 
     final hasNewTickets = fetchedTickets
@@ -638,20 +679,6 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     );
   }
 
-  Future<void> _handleLockShift() async {
-    Navigator.of(context).pop(); // tutup sidebar kiri
-    if (!mounted) return;
-
-    await Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => KdsLoginScreen(
-          apiService: _ownsApiService ? null : _apiService,
-        ),
-      ),
-      (Route<dynamic> route) => false,
-    );
-  }
-
   Future<void> _performLogoutOutlet() async {
     await KdsDeviceBindingKeys.clearOutletBinding();
     if (!mounted) return;
@@ -660,6 +687,7 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
       MaterialPageRoute<void>(
         builder: (BuildContext context) => KdsLoginScreen(
           apiService: _ownsApiService ? null : _apiService,
+          socketService: _ownsSocketService ? null : _socketService,
         ),
       ),
       (Route<dynamic> route) => false,
@@ -688,6 +716,11 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     final overdueCount =
         stationQueue.where((KitchenTicket t) => t.isOverdue).length;
     final estimatedMinutes = _computeEstimatedMinutes(stationQueue);
+    final summaryItems = _computeAllDaySummary(stationQueue);
+    final totalActivePortions = summaryItems.fold<int>(
+      0,
+      (int sum, _AllDaySummaryEntry entry) => sum + entry.totalQuantity,
+    );
 
     return Scaffold(
       key: _scaffoldKey,
@@ -696,16 +729,23 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
         cafeName: widget.cafeName,
         storeCode: widget.storeCode,
         activeTicketsCount: stationQueue.length,
+        activePortionsCount: totalActivePortions,
+        isAllDaySummaryOpen: _showAllDaySummary,
         totalMenusCount: _menuStocks.length,
         outOfStockCount: outOfStockCount,
         completedOrdersCount: _completedHistory.length,
         soundEnabled: _soundEnabled,
         onSelectBoard: () => Navigator.of(context).pop(),
+        onToggleAllDaySummary: () {
+          Navigator.of(context).pop();
+          setState(() {
+            _showAllDaySummary = !_showAllDaySummary;
+          });
+        },
         onOpenStockControl: _openStockManagementPage,
         onOpenCompletedHistory: _openCompletedHistoryDrawer,
         onOpenCafeProfile: _openCafeProfilePage,
         onToggleSound: _toggleSoundEnabled,
-        onLockShift: _handleLockShift,
       ),
       endDrawer: CompletedOrdersDrawer(
         completedTickets: _completedHistory,
@@ -725,20 +765,34 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
               waitingCount: waitingCount,
               cookingCount: cookingCount,
               overdueCount: overdueCount,
+              totalActivePortions: totalActivePortions,
             ),
             Expanded(
-              child: _isLoading
-                  ? const Center(
-                      child: CircularProgressIndicator(
-                        color: _primaryOrange,
-                      ),
-                    )
-                  : visibleTickets.isEmpty
-                      ? _buildEmptyState(
-                          context,
-                          hasActiveTickets: _tickets.isNotEmpty,
-                        )
-                      : _buildTicketGrid(visibleTickets),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(
+                    child: _isLoading
+                        ? const Center(
+                            child: CircularProgressIndicator(
+                              color: _primaryOrange,
+                            ),
+                          )
+                        : visibleTickets.isEmpty
+                            ? _buildEmptyState(
+                                context,
+                                hasActiveTickets: _tickets.isNotEmpty,
+                              )
+                            : _buildTicketGrid(visibleTickets),
+                  ),
+                  if (_showAllDaySummary)
+                    _buildAllDaySummaryPanel(
+                      context,
+                      entries: summaryItems,
+                      totalPortions: totalActivePortions,
+                    ),
+                ],
+              ),
             ),
           ],
         ),
@@ -971,6 +1025,7 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     required int waitingCount,
     required int cookingCount,
     required int overdueCount,
+    required int totalActivePortions,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -1036,6 +1091,43 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
           ),
           const SizedBox(width: 10),
           TextButton.icon(
+            key: const ValueKey<String>('toggle_all_day_summary_button'),
+            onPressed: () {
+              setState(() {
+                _showAllDaySummary = !_showAllDaySummary;
+              });
+            },
+            style: TextButton.styleFrom(
+              foregroundColor: _showAllDaySummary
+                  ? Colors.white
+                  : colorScheme.onSurfaceVariant,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 7,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(7),
+                side: BorderSide(
+                  color: _showAllDaySummary
+                      ? _primaryOrange
+                      : colorScheme.outline,
+                ),
+              ),
+              backgroundColor: _showAllDaySummary
+                  ? _primaryOrange
+                  : colorScheme.surface,
+            ),
+            icon: const Icon(Icons.summarize_outlined, size: 16),
+            label: Text(
+              'Rekap Masak ($totalActivePortions)',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton.icon(
             onPressed: () => _loadBoardData(
               showLoading: false,
               chimeOnNewTickets: true,
@@ -1066,6 +1158,184 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
     );
   }
 
+  List<_AllDaySummaryEntry> _computeAllDaySummary(List<KitchenTicket> queue) {
+    final counts = <String, int>{};
+    for (final ticket in queue) {
+      if (ticket.isCompleted) continue;
+      for (final item in ticket.items) {
+        if (item.isCompleted) continue;
+        final name = item.name.trim();
+        if (name.isEmpty) continue;
+        counts[name] = (counts[name] ?? 0) + item.quantity;
+      }
+    }
+    final list = counts.entries
+        .map(
+          (MapEntry<String, int> e) =>
+              _AllDaySummaryEntry(name: e.key, totalQuantity: e.value),
+        )
+        .toList();
+    list.sort((_AllDaySummaryEntry a, _AllDaySummaryEntry b) {
+      final cmp = b.totalQuantity.compareTo(a.totalQuantity);
+      return cmp != 0 ? cmp : a.name.compareTo(b.name);
+    });
+    return list;
+  }
+
+  Widget _buildAllDaySummaryPanel(
+    BuildContext context, {
+    required List<_AllDaySummaryEntry> entries,
+    required int totalPortions,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const ValueKey<String>('all_day_summary_panel'),
+      width: 256,
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        border: Border(
+          left: BorderSide(color: colorScheme.outline, width: 1.0),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest,
+              border: Border(bottom: BorderSide(color: colorScheme.outline)),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.summarize_outlined,
+                  size: 18,
+                  color: _primaryOrange,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Rekap Masak Aktif',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        '$totalPortions porsi belum selesai',
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Tutup rekap',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _showAllDaySummary = false;
+                    });
+                  },
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: entries.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Text(
+                        'Belum ada item aktif untuk direkap.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (BuildContext context, int index) {
+                      final entry = entries[index];
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: colorScheme.outline),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _primaryOrange,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                '${entry.totalQuantity}x',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                entry.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colorScheme.onSurface,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTicketGrid(List<KitchenTicket> tickets) {
     return GridView.builder(
       padding: const EdgeInsets.all(12),
@@ -1074,7 +1344,7 @@ class _KdsBoardScreenState extends State<KdsBoardScreen> {
         maxCrossAxisExtent: 260,
         crossAxisSpacing: 10,
         mainAxisSpacing: 10,
-        mainAxisExtent: 315,
+        mainAxisExtent: 340,
       ),
       itemBuilder: (BuildContext context, int index) {
         final ticket = tickets[index];
@@ -1285,4 +1555,14 @@ class _StatusFilterPill extends StatelessWidget {
       ),
     );
   }
+}
+
+class _AllDaySummaryEntry {
+  const _AllDaySummaryEntry({
+    required this.name,
+    required this.totalQuantity,
+  });
+
+  final String name;
+  final int totalQuantity;
 }

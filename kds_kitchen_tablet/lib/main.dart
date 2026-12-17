@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config/api_config.dart';
-import 'screens/kds_login_screen.dart';
+import 'screens/kds_splash_screen.dart';
+import 'services/kds_api_service.dart';
+import 'services/kds_socket_service.dart';
 
 /// Pengelola tema Gelap (Black-Orange-Grey, default) & Terang (Grey-Orange)
 /// yang tersimpan di [SharedPreferences].
@@ -81,7 +83,16 @@ Future<void> main() async {
 /// Root widget Aplikasi Tablet KDS Dapur (Kitchen Synch — WBS 1.3.4)
 /// dengan palet warna modern Orange, Black & Grey (flat & crisp, tanpa glow).
 class KdsKitchenApp extends StatelessWidget {
-  const KdsKitchenApp({super.key});
+  const KdsKitchenApp({
+    super.key,
+    this.splashDuration = const Duration(milliseconds: 1600),
+    this.apiService,
+    this.socketService,
+  });
+
+  final Duration splashDuration;
+  final KdsApiService? apiService;
+  final KdsSocketService? socketService;
 
   // Palet Dark Theme — Black, Charcoal Grey & Orange (Default)
   static const Color darkBackground = Color(0xFF0B0C0E);
@@ -191,7 +202,11 @@ class KdsKitchenApp extends StatelessWidget {
           themeMode: mode,
           theme: _buildLightTheme(),
           darkTheme: _buildDarkTheme(),
-          home: const KdsLoginScreen(),
+          home: KdsSplashScreen(
+            splashDuration: splashDuration,
+            apiService: apiService,
+            socketService: socketService,
+          ),
         );
       },
     );

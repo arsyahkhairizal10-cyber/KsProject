@@ -300,14 +300,14 @@ class TicketCard extends StatelessWidget {
                         ),
                       );
                     },
-                  ),
+                  ), 
                 ),
               ),
             ),
 
-            // 5. Tombol aksi utama di bagian paling bawah
+            // 5. Tombol aksi utama berukuran besar di bagian paling bawah (nyaman ditekan koki)
             Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
               decoration: BoxDecoration(
                 color: footerBg,
                 border: Border(
@@ -316,6 +316,7 @@ class TicketCard extends StatelessWidget {
               ),
               child: SizedBox(
                 width: double.infinity,
+                height: 54,
                 child: ElevatedButton(
                   onPressed: isUpdating ? null : onAdvanceStatus,
                   style: ElevatedButton.styleFrom(
@@ -325,28 +326,28 @@ class TicketCard extends StatelessWidget {
                     disabledForegroundColor: const Color(0xFF9CA3AF),
                     elevation: 0,
                     shadowColor: Colors.transparent,
-                    minimumSize: Size.zero,
+                    minimumSize: const Size(double.infinity, 54),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
+                      horizontal: 14,
+                      vertical: 12,
                     ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(10),
                       side: buttonBorder,
                     ),
                     textStyle: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.3,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
                     ),
                   ),
                   child: isUpdating
                       ? const SizedBox(
-                          width: 15,
-                          height: 15,
+                          width: 20,
+                          height: 20,
                           child: CircularProgressIndicator(
-                            strokeWidth: 2,
+                            strokeWidth: 2.4,
                             valueColor:
                                 AlwaysStoppedAnimation<Color>(Colors.white),
                           ),
@@ -356,12 +357,12 @@ class TicketCard extends StatelessWidget {
                           children: <Widget>[
                             Icon(
                               buttonIcon,
-                              size: 16,
+                              size: 22,
                               color: isCooking && !allReady
                                   ? const Color(0xFF22C55E)
                                   : buttonFg,
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 8),
                             Flexible(
                               child: Text(
                                 buttonLabel,

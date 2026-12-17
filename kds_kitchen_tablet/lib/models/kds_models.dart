@@ -2,7 +2,8 @@
 enum KitchenTicketStatus {
   waiting,
   cooking,
-  completed;
+  completed,
+  cancelled;
 
   /// Nilai status yang dikirim ke endpoint backend `PATCH /api/kds/orders/:id/status`.
   String get apiValue {
@@ -13,6 +14,8 @@ enum KitchenTicketStatus {
         return 'COOKING';
       case KitchenTicketStatus.completed:
         return 'COMPLETED';
+      case KitchenTicketStatus.cancelled:
+        return 'CANCELLED';
     }
   }
 
@@ -25,6 +28,8 @@ enum KitchenTicketStatus {
         return 'SEDANG DIMASAK';
       case KitchenTicketStatus.completed:
         return 'SELESAI';
+      case KitchenTicketStatus.cancelled:
+        return 'DIBATALKAN';
     }
   }
 
@@ -42,6 +47,10 @@ enum KitchenTicketStatus {
       case 'COMPLETED':
       case 'SERVED':
         return KitchenTicketStatus.completed;
+      case 'CANCELLED':
+      case 'CANCELED':
+      case 'VOID':
+        return KitchenTicketStatus.cancelled;
       case 'WAITING':
       case 'PENDING':
       case 'QUEUED':
@@ -84,6 +93,13 @@ class KitchenStationOption {
 
   bool get isAll => code == 'ALL';
 
+  bool get isBarOrDrinkStation {
+    if (isAll) return false;
+    final combined = '$code $name'.toLowerCase();
+    return RegExp(r'\b(bar|minuman|beverage|drink|barista)\b')
+        .hasMatch(combined);
+  }
+
   String get fullLabel => isAll ? name : '$code $name';
 }
 
@@ -97,6 +113,9 @@ class KitchenTicketItem {
     this.status = KitchenTicketStatus.waiting,
     this.prepMinutes = 5,
     this.isCompleted = false,
+    this.category = '',
+    this.stationCode = '',
+    this.stationName = '',
   });
 
   final String id;
@@ -106,8 +125,23 @@ class KitchenTicketItem {
   final KitchenTicketStatus status;
   final int prepMinutes;
   final bool isCompleted;
+  final String category;
+  final String stationCode;
+  final String stationName;
 
   bool get hasNote => note != null && note!.trim().isNotEmpty;
+
+  /// True jika item termasuk kategori Minuman atau Stasiun Bar (tidak masuk KDS Dapur).
+  bool get isDrinkOrBar {
+    final cat = category.toLowerCase();
+    final st = '$stationCode $stationName'.toLowerCase();
+    if (RegExp(
+      r'\b(minuman|drink|beverage|kopi|coffee|tea|teh|jus|juice|bar)\b',
+    ).hasMatch(cat)) {
+      return true;
+    }
+    return RegExp(r'\b(bar|minuman|beverage|drink|barista)\b').hasMatch(st);
+  }
 
   factory KitchenTicketItem.fromJson(Map<String, dynamic> json) {
     final parsedStatus = KitchenTicketStatus.fromApi(json['status']?.toString());
@@ -132,6 +166,11 @@ class KitchenTicketItem {
         fallback: 5,
       ),
       isCompleted: completed,
+      category: (json['menu_category'] ?? json['category'] ?? '').toString(),
+      stationCode:
+          (json['station_code'] ?? json['stationCode'] ?? '').toString(),
+      stationName:
+          (json['station_name'] ?? json['stationName'] ?? '').toString(),
     );
   }
 
@@ -144,6 +183,9 @@ class KitchenTicketItem {
       'status': status.apiValue,
       'prepMinutes': prepMinutes,
       'isCompleted': isCompleted,
+      'category': category,
+      'stationCode': stationCode,
+      'stationName': stationName,
     };
   }
 
@@ -155,6 +197,9 @@ class KitchenTicketItem {
     KitchenTicketStatus? status,
     int? prepMinutes,
     bool? isCompleted,
+    String? category,
+    String? stationCode,
+    String? stationName,
   }) {
     return KitchenTicketItem(
       id: id ?? this.id,
@@ -164,6 +209,9 @@ class KitchenTicketItem {
       status: status ?? this.status,
       prepMinutes: prepMinutes ?? this.prepMinutes,
       isCompleted: isCompleted ?? this.isCompleted,
+      category: category ?? this.category,
+      stationCode: stationCode ?? this.stationCode,
+      stationName: stationName ?? this.stationName,
     );
   }
 }
@@ -206,9 +254,10 @@ class KitchenTicket {
   /// Badge stasiun lengkap (gabungan kode dan nama stasiun).
   String get fullStationBadge => '$stationCode $stationName';
 
-  /// Tiket dianggap terlambat jika belum selesai dan melewati batas SLA.
+  /// Tiket dianggap terlambat jika belum selesai/dibatalkan dan melewati batas SLA.
   bool get isOverdue =>
       status != KitchenTicketStatus.completed &&
+      status != KitchenTicketStatus.cancelled &&
       elapsedSeconds >= slaThresholdSeconds;
 
   bool get isWaiting => status == KitchenTicketStatus.waiting;
@@ -216,6 +265,27 @@ class KitchenTicket {
   bool get isCooking => status == KitchenTicketStatus.cooking;
 
   bool get isCompleted => status == KitchenTicketStatus.completed;
+
+  bool get isCancelled => status == KitchenTicketStatus.cancelled;
+
+  /// Menyaring item Minuman / Stasiun Bar keluar dari tiket KDS Dapur.
+  /// Mengembalikan `null` jika tidak ada satu pun item makanan tersisa.
+  KitchenTicket? withoutBarDrinkItems() {
+    final foodItems =
+        items.where((KitchenTicketItem item) => !item.isDrinkOrBar).toList();
+    if (foodItems.isEmpty) return null;
+
+    final ticketStationIsBar = RegExp(
+      r'\b(bar|minuman|beverage|drink|barista)\b',
+    ).hasMatch('$stationCode $stationName'.toLowerCase());
+    if (ticketStationIsBar &&
+        foodItems.every(
+          (i) => i.stationCode.isEmpty && i.stationName.isEmpty,
+        )) {
+      return null;
+    }
+    return copyWith(items: foodItems);
+  }
 
   /// Total porsi item pada tiket ini.
   int get totalPortions =>
@@ -245,7 +315,7 @@ class KitchenTicket {
 
   /// Mencocokkan tiket terhadap filter pil aktif.
   bool matchesFilter(KdsStatusFilter filter) {
-    if (isCompleted) return false;
+    if (isCompleted || isCancelled) return false;
     switch (filter) {
       case KdsStatusFilter.all:
         return true;

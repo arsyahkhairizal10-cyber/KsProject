@@ -4,6 +4,7 @@ import '../models/qr_models.dart';
 import '../services/qr_order_service.dart';
 import '../theme/qr_theme.dart';
 import '../widgets/menu_item_card.dart';
+import '../widgets/slide_to_confirm.dart';
 
 /// **LAYAR 2: KERANJANG & KONFIRMASI (`KITCHEN SYNCH — Keranjang Pesanan`)**
 ///
@@ -565,43 +566,18 @@ class _QrCartScreenState extends State<QrCartScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    SizedBox(
-                      height: 50,
-                      child: ElevatedButton(
-                        key: const ValueKey<String>(
-                          'proceed_to_payment_button',
-                        ),
-                        onPressed: _isSubmittingOrder
-                            ? null
-                            : _submitAndProceedToPayment,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: QrAppPalette.primaryOrange,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shadowColor: Colors.transparent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(
-                              QrAppPalette.cardRadius,
-                            ),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        child: _isSubmittingOrder
-                            ? const SizedBox(
-                                width: 19,
-                                height: 19,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    Colors.white,
-                                  ),
-                                ),
-                              )
-                            : const Text('Lanjut ke Pembayaran'),
+                    QrSlideToConfirm(
+                      key: const ValueKey<String>(
+                        'proceed_to_payment_button',
                       ),
+                      enabled: !_isSubmittingOrder,
+                      isLoading: _isSubmittingOrder,
+                      resetAfterConfirm: true,
+                      label: _selectedMethod == QrPaymentMethod.qris
+                          ? 'Geser untuk Bayar via QRIS'
+                          : 'Geser untuk Bayar di Kasir',
+                      confirmedLabel: 'Membuat Pesanan...',
+                      onConfirmed: _submitAndProceedToPayment,
                     ),
                   ],
                 ),

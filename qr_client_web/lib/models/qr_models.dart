@@ -68,7 +68,7 @@ class QrRouteParams {
         }
       }
 
-      // Query parameter: ?storeCode=...&tableToken=... atau ?store=...&table=...
+      // Query parameter: ?storeCode=...&tableToken=... atau ?store_code=...&table_token=...
       final qp = uri.queryParameters;
       final qStore =
           (qp['storeCode'] ?? qp['store_code'] ?? qp['store'] ?? '').trim();
@@ -79,7 +79,73 @@ class QrRouteParams {
       }
     }
 
-    return const QrRouteParams(storeCode: '', tableToken: '');
+    return const QrRouteParams(
+      storeCode: '',
+      tableToken: '',
+    );
+  }
+}
+
+/// Informasi rekening bank / merchant QRIS toko yang menerima dana otomatis.
+class QrMerchantBank {
+  const QrMerchantBank({
+    this.bankName = '',
+    this.accountNumber = '',
+    this.accountHolder = '',
+    this.qrisMerchantId = '',
+    this.qrisStaticConfigured = false,
+    this.qrisMerchantName = '',
+  });
+
+  final String bankName;
+  final String accountNumber;
+  final String accountHolder;
+  final String qrisMerchantId;
+  final bool qrisStaticConfigured;
+  final String qrisMerchantName;
+
+  bool get isConfigured =>
+      qrisStaticConfigured ||
+      (bankName.trim().isNotEmpty && accountNumber.trim().isNotEmpty);
+
+  String displaySummary(String fallbackOutletName) {
+    if (bankName.trim().isNotEmpty && accountNumber.trim().isNotEmpty) {
+      final holder = accountHolder.trim().isEmpty
+          ? (qrisMerchantName.trim().isEmpty
+              ? fallbackOutletName
+              : qrisMerchantName.trim())
+          : accountHolder.trim();
+      return '$bankName • $accountNumber • a.n. $holder';
+    }
+    if (qrisStaticConfigured && qrisMerchantName.trim().isNotEmpty) {
+      return 'QRIS Resmi • ${qrisMerchantName.trim()}';
+    }
+    return 'Rekening Resmi $fallbackOutletName';
+  }
+
+  factory QrMerchantBank.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const QrMerchantBank();
+    return QrMerchantBank(
+      bankName: (json['bank_name'] ?? json['bankName'] ?? '').toString().trim(),
+      accountNumber:
+          (json['bank_account_number'] ?? json['accountNumber'] ?? '')
+              .toString()
+              .trim(),
+      accountHolder:
+          (json['bank_account_holder'] ?? json['accountHolder'] ?? '')
+              .toString()
+              .trim(),
+      qrisMerchantId: (json['qris_merchant_id'] ?? json['qrisMerchantId'] ?? '')
+          .toString()
+          .trim(),
+      qrisStaticConfigured: (json['qris_static_configured'] ??
+              json['qrisStaticConfigured']) ==
+          true,
+      qrisMerchantName:
+          (json['qris_merchant_name'] ?? json['qrisMerchantName'] ?? '')
+              .toString()
+              .trim(),
+    );
   }
 }
 
@@ -94,6 +160,7 @@ class QrTableSession {
     required this.tableLabel,
     this.tableId = '',
     this.estimatedWaitMinutes = 0,
+    this.merchantBank = const QrMerchantBank(),
   });
 
   final String tenantId;
@@ -103,6 +170,7 @@ class QrTableSession {
   final String tableToken;
   final String tableLabel;
   final int estimatedWaitMinutes;
+  final QrMerchantBank merchantBank;
 
   String get tableBadge =>
       tableLabel.trim().isEmpty ? 'Dine-In' : '$tableLabel • Dine-In';
@@ -169,6 +237,12 @@ class QrTableSession {
       fallback: 0,
     );
 
+    final bankJson = json['merchant_bank'] is Map<String, dynamic>
+        ? json['merchant_bank'] as Map<String, dynamic>
+        : (outletMap['merchant_bank'] is Map<String, dynamic>
+            ? outletMap['merchant_bank'] as Map<String, dynamic>
+            : null);
+
     return QrTableSession(
       tenantId: tenantId,
       storeCode: storeCode,
@@ -177,6 +251,7 @@ class QrTableSession {
       tableToken: tableToken,
       tableLabel: tableLabel,
       estimatedWaitMinutes: wait < 0 ? 0 : wait,
+      merchantBank: QrMerchantBank.fromJson(bankJson),
     );
   }
 
@@ -195,11 +270,15 @@ class QrMenuCatalogResult {
     required this.menus,
     required this.categories,
     required this.estimatedWaitMinutes,
+    this.isRushHour = false,
+    this.balancingActive = false,
   });
 
   final List<QrMenuItem> menus;
   final List<String> categories;
   final int estimatedWaitMinutes;
+  final bool isRushHour;
+  final bool balancingActive;
 }
 
 /// Model item menu pada katalog pelanggan dine-in (tanpa data hardcode).
@@ -213,6 +292,11 @@ class QrMenuItem {
     required this.category,
     required this.stationName,
     required this.isAvailable,
+    this.stationId = '',
+    this.effectivePrepMinutes,
+    this.stationDelayMinutes = 0,
+    this.loadLevel = 'NORMAL',
+    this.balancingBadge = '',
     this.imageUrl,
   });
 
@@ -224,17 +308,39 @@ class QrMenuItem {
   final String category;
   final String stationName;
   final bool isAvailable;
+  final String stationId;
+  final int? effectivePrepMinutes;
+  final int stationDelayMinutes;
+  final String loadLevel;
+  final String balancingBadge;
   final String? imageUrl;
+
+  int get displayPrepMinutes =>
+      (effectivePrepMinutes != null && effectivePrepMinutes! > 0)
+          ? effectivePrepMinutes!
+          : prepMinutes;
 
   String get categoryPrepSubtitle {
     final parts = <String>[];
     if (category.trim().isNotEmpty) {
       parts.add(category.trim());
     }
-    if (prepMinutes > 0) {
-      parts.add('~$prepMinutes mnt');
+    if (displayPrepMinutes > 0) {
+      parts.add('~$displayPrepMinutes mnt');
     }
     return parts.join(' • ');
+  }
+
+  /// True jika item termasuk kategori Minuman / Stasiun Bar (ditangani langsung di area Bar).
+  bool get isDrinkOrBar {
+    final cat = category.toLowerCase();
+    final st = stationName.toLowerCase();
+    if (RegExp(
+      r'\b(minuman|drink|beverage|kopi|coffee|tea|teh|jus|juice|bar)\b',
+    ).hasMatch(cat)) {
+      return true;
+    }
+    return RegExp(r'\b(bar|minuman|beverage|drink|barista)\b').hasMatch(st);
   }
 
   factory QrMenuItem.fromJson(Map<String, dynamic> json) {
@@ -253,6 +359,22 @@ class QrMenuItem {
             : json['station']) ??
         '';
 
+    final basePrep = _parseInt(
+      json['prepMinutes'] ??
+          json['prep_minutes'] ??
+          json['estimated_prep_minutes'],
+      fallback: 0,
+    );
+    final rawEffective = json['effective_prep_minutes'] ??
+        json['effectivePrepMinutes'];
+    final effectivePrep = rawEffective != null
+        ? _parseInt(rawEffective, fallback: basePrep)
+        : basePrep;
+    final stationDelay = _parseInt(
+      json['station_delay_minutes'] ?? json['stationDelayMinutes'],
+      fallback: 0,
+    );
+
     return QrMenuItem(
       id: (json['id'] ?? json['menuId'] ?? json['menu_id'] ?? '')
           .toString()
@@ -262,14 +384,21 @@ class QrMenuItem {
           .trim(),
       description: (json['description'] ?? '').toString().trim(),
       price: _parseInt(json['price'], fallback: 0),
-      prepMinutes: _parseInt(
-        json['prepMinutes'] ??
-            json['prep_minutes'] ??
-            json['estimated_prep_minutes'],
-        fallback: 0,
-      ),
+      prepMinutes: basePrep,
       category: rawCategory.toString().trim(),
       stationName: rawStation.toString().trim(),
+      stationId:
+          (json['station_id'] ?? json['stationId'] ?? '').toString().trim(),
+      effectivePrepMinutes: effectivePrep,
+      stationDelayMinutes: stationDelay < 0 ? 0 : stationDelay,
+      loadLevel: (json['load_level'] ?? json['loadLevel'] ?? 'NORMAL')
+          .toString()
+          .trim()
+          .toUpperCase(),
+      balancingBadge:
+          (json['balancing_badge'] ?? json['balancingBadge'] ?? '')
+              .toString()
+              .trim(),
       isAvailable: rawAvail is bool
           ? rawAvail
           : rawAvail.toString().toLowerCase() == 'true' ||
@@ -288,6 +417,11 @@ class QrMenuItem {
     int? prepMinutes,
     String? category,
     String? stationName,
+    String? stationId,
+    int? effectivePrepMinutes,
+    int? stationDelayMinutes,
+    String? loadLevel,
+    String? balancingBadge,
     bool? isAvailable,
     String? imageUrl,
   }) {
@@ -299,6 +433,11 @@ class QrMenuItem {
       prepMinutes: prepMinutes ?? this.prepMinutes,
       category: category ?? this.category,
       stationName: stationName ?? this.stationName,
+      stationId: stationId ?? this.stationId,
+      effectivePrepMinutes: effectivePrepMinutes ?? this.effectivePrepMinutes,
+      stationDelayMinutes: stationDelayMinutes ?? this.stationDelayMinutes,
+      loadLevel: loadLevel ?? this.loadLevel,
+      balancingBadge: balancingBadge ?? this.balancingBadge,
       isAvailable: isAvailable ?? this.isAvailable,
       imageUrl: imageUrl ?? this.imageUrl,
     );
@@ -363,20 +502,20 @@ enum QrPaymentMethod {
   String get subtitle {
     switch (this) {
       case QrPaymentMethod.qris:
-        return 'Pesanan langsung diteruskan ke dapur setelah scan';
+        return 'Langsung ke rekening toko — otomatis masuk POS & dapur tanpa tunggu kasir';
       case QrPaymentMethod.cashier:
-        return 'Tunjukkan kode pesanan ke kasir untuk konfirmasi';
+        return 'Tunjukkan kode pesanan ke kasir untuk konfirmasi tunai';
     }
   }
 
   String paidBadgeLabel({required bool isPaid}) {
     if (!isPaid) {
       return this == QrPaymentMethod.qris
-          ? 'Menunggu Pembayaran QRIS'
+          ? 'Menunggu Transfer QRIS ke Rekening Toko'
           : 'Menunggu Konfirmasi Kasir';
     }
     return this == QrPaymentMethod.qris
-        ? 'Pembayaran Lunas (QRIS)'
+        ? 'Lunas Otomatis ke Rekening Toko (QRIS)'
         : 'Pembayaran Lunas (Kasir)';
   }
 
@@ -418,7 +557,7 @@ enum QrOrderStage {
       case QrOrderStage.receivedByKitchen:
         return 'Diterima Dapur';
       case QrOrderStage.cooking:
-        return 'Sedang Dimasak';
+        return 'Sedang Dimasak di Dapur';
       case QrOrderStage.ready:
         return 'Siap Disajikan';
     }
@@ -481,6 +620,8 @@ class QrSubmittedOrder {
     this.qrisPayload,
     this.qrisImageUrl,
     this.expiresInSeconds = 0,
+    this.merchantBank = const QrMerchantBank(),
+    this.isBarOnlyOverride,
   });
 
   final String orderId;
@@ -498,8 +639,35 @@ class QrSubmittedOrder {
   final String? qrisPayload;
   final String? qrisImageUrl;
   final int expiresInSeconds;
+  final QrMerchantBank merchantBank;
+  final bool? isBarOnlyOverride;
 
   bool get isPaid => stage != QrOrderStage.awaitingPayment;
+
+  bool get isBarOnly =>
+      isBarOnlyOverride ??
+      (items.isNotEmpty && items.every((QrCartItem i) => i.menu.isDrinkOrBar));
+
+  bool get hasBarItems => items.any((QrCartItem i) => i.menu.isDrinkOrBar);
+
+  QrMerchantBank get effectiveMerchantBank =>
+      merchantBank.isConfigured ? merchantBank : session.merchantBank;
+
+  String get effectiveStageLabel {
+    if (isBarOnly) {
+      switch (stage) {
+        case QrOrderStage.awaitingPayment:
+          return 'Menunggu Pembayaran';
+        case QrOrderStage.receivedByKitchen:
+          return 'Diterima Area Bar';
+        case QrOrderStage.cooking:
+          return 'Sedang Disiapkan di Bar';
+        case QrOrderStage.ready:
+          return 'Siap Disajikan';
+      }
+    }
+    return stage.shortTitle;
+  }
 
   String get displayOrderNumber {
     final trimmed = orderNumber.trim();
@@ -516,6 +684,8 @@ class QrSubmittedOrder {
     String? stationSummary,
     String? qrisPayload,
     String? qrisImageUrl,
+    QrMerchantBank? merchantBank,
+    bool? isBarOnlyOverride,
   }) {
     return QrSubmittedOrder(
       orderId: orderId,
@@ -533,6 +703,8 @@ class QrSubmittedOrder {
       qrisPayload: qrisPayload ?? this.qrisPayload,
       qrisImageUrl: qrisImageUrl ?? this.qrisImageUrl,
       expiresInSeconds: expiresInSeconds,
+      merchantBank: merchantBank ?? this.merchantBank,
+      isBarOnlyOverride: isBarOnlyOverride ?? this.isBarOnlyOverride,
     );
   }
 }

@@ -16,6 +16,7 @@ class PosPalette {
 
   static const Color textPrimary = Color(0xFFF9FAFB);
   static const Color textSecondary = Color(0xFF9CA3AF);
+  static const Color textMuted = Color(0xFF6B7280);
 
   static const Color green = Color(0xFF22C55E);
   static const Color greenBg = Color(0xFF11261B);
@@ -23,6 +24,7 @@ class PosPalette {
 
   static const Color redSolid = Color(0xFFEF4444);
   static const Color redBg = Color(0xFF3F1518);
+  static const Color redBorder = Color(0x66EF4444);
   static const Color redText = Color(0xFFFCA5A5);
 
   static ThemeData buildDarkTheme() {

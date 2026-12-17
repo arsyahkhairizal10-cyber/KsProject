@@ -95,6 +95,36 @@ class MenuItemCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                    ] else if (menu.balancingBadge.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: menu.loadLevel == 'HIGH'
+                              ? const Color(0xFF2B1A0B)
+                              : const Color(0xFF11261B),
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: menu.loadLevel == 'HIGH'
+                                ? const Color(0xFF92400E)
+                                : const Color(0xFF166534),
+                          ),
+                        ),
+                        child: Text(
+                          menu.balancingBadge,
+                          style: TextStyle(
+                            color: menu.loadLevel == 'HIGH'
+                                ? const Color(0xFFFBBF24)
+                                : const Color(0xFF4ADE80),
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -154,14 +184,17 @@ class MenuItemCard extends StatelessWidget {
                     else if (quantityInCart <= 0)
                       SizedBox(
                         height: 32,
-                        child: ElevatedButton(
+                        child: OutlinedButton(
                           key: ValueKey<String>('add_menu_${menu.id}'),
                           onPressed: onAdd,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: QrAppPalette.primaryOrange,
-                            foregroundColor: Colors.white,
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: QrAppPalette.darkElevated,
+                            foregroundColor: QrAppPalette.darkTextPrimary,
+                            side: const BorderSide(
+                              color: Color(0xFF3A3F4B),
+                              width: 1.0,
+                            ),
                             elevation: 0,
-                            shadowColor: Colors.transparent,
                             padding: const EdgeInsets.symmetric(horizontal: 13),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -196,7 +229,8 @@ class MenuItemCard extends StatelessWidget {
   }
 }
 
-/// Stepper kuantitas oranye `[-  qty  +]` yang digunakan di Katalog & Keranjang.
+/// Stepper kuantitas netral gelap `[-  qty  +]` (tanpa oranye pada tombol `+`)
+/// yang digunakan di Katalog & Keranjang.
 class QrQuantityStepper extends StatelessWidget {
   const QrQuantityStepper({
     super.key,
@@ -216,10 +250,10 @@ class QrQuantityStepper extends StatelessWidget {
     return Container(
       height: 32,
       decoration: BoxDecoration(
-        color: QrAppPalette.primaryOrangeSoftBg,
+        color: QrAppPalette.darkElevated,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: QrAppPalette.primaryOrange,
+          color: const Color(0xFF3A3F4B),
           width: 1.0,
         ),
       ),
@@ -240,7 +274,7 @@ class QrQuantityStepper extends StatelessWidget {
                 child: Icon(
                   Icons.remove_rounded,
                   size: 16,
-                  color: QrAppPalette.primaryOrange,
+                  color: QrAppPalette.darkTextSecondary,
                 ),
               ),
             ),
@@ -251,14 +285,14 @@ class QrQuantityStepper extends StatelessWidget {
               '$quantity',
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color: Colors.white,
+                color: QrAppPalette.darkTextPrimary,
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
               ),
             ),
           ),
           Material(
-            color: QrAppPalette.primaryOrange,
+            color: const Color(0xFF2D313B),
             borderRadius: const BorderRadius.horizontal(
               right: Radius.circular(7),
             ),
@@ -274,7 +308,7 @@ class QrQuantityStepper extends StatelessWidget {
                 child: Icon(
                   Icons.add_rounded,
                   size: 16,
-                  color: Colors.white,
+                  color: QrAppPalette.darkTextPrimary,
                 ),
               ),
             ),

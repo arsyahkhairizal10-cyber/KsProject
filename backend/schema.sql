@@ -3,27 +3,58 @@
 -- Tanpa Pajak PB1/PPN: total_amount murni penjumlahan harga item.
 -- =============================================================================
 
--- 1. Tenants (Outlet / Usaha Kafe & Restoran)
+-- 1. Tenants (Outlet / Perusahaan F&B Multi-Tenant SaaS)
 CREATE TABLE IF NOT EXISTS tenants (
   id UUID PRIMARY KEY,
   store_code VARCHAR(32) UNIQUE NOT NULL,
   outlet_name VARCHAR(120) NOT NULL,
+  business_type VARCHAR(60) NOT NULL DEFAULT 'Restoran',
+  owner_name VARCHAR(100) NOT NULL DEFAULT '',
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  city VARCHAR(80) NOT NULL DEFAULT '',
   email VARCHAR(120) NOT NULL,
+  password_hash TEXT,
   address TEXT DEFAULT '',
+  currency VARCHAR(8) NOT NULL DEFAULT 'IDR',
+  timezone VARCHAR(40) NOT NULL DEFAULT 'Asia/Jakarta',
+  bank_name VARCHAR(80) NOT NULL DEFAULT '',
+  bank_account_number VARCHAR(64) NOT NULL DEFAULT '',
+  bank_account_holder VARCHAR(120) NOT NULL DEFAULT '',
+  qris_merchant_id VARCHAR(120) NOT NULL DEFAULT '',
+  qris_static_payload TEXT NOT NULL DEFAULT '',
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2. Users (Staf Outlet dengan PIN 4 Digit)
+-- Migrasi aman untuk database lama yang belum memiliki kolom SaaS & Rekening QRIS Toko
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS business_type VARCHAR(60) NOT NULL DEFAULT 'Restoran';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS owner_name VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS phone VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS city VARCHAR(80) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS password_hash TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS currency VARCHAR(8) NOT NULL DEFAULT 'IDR';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS timezone VARCHAR(40) NOT NULL DEFAULT 'Asia/Jakarta';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS bank_name VARCHAR(80) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS bank_account_number VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS bank_account_holder VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS qris_merchant_id VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS qris_static_payload TEXT NOT NULL DEFAULT '';
+
+-- 2. Users (Pemilik & Staf Outlet dengan Email/Password & PIN 4 Digit)
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY,
   tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   name VARCHAR(100) NOT NULL,
+  email VARCHAR(120),
+  password_hash TEXT,
   role VARCHAR(24) NOT NULL CHECK (role IN ('OWNER', 'CASHIER', 'HEAD_CHEF', 'CHEF')),
   pin_code VARCHAR(10) NOT NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(120);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 
 -- 3. Stations (Stasiun Dapur per Tenant)
 CREATE TABLE IF NOT EXISTS stations (
@@ -74,14 +105,25 @@ CREATE TABLE IF NOT EXISTS orders (
   table_label VARCHAR(40) NOT NULL DEFAULT 'Dine-In',
   payment_method VARCHAR(24) NOT NULL CHECK (payment_method IN ('QRIS', 'CASHIER')),
   payment_status VARCHAR(24) NOT NULL DEFAULT 'UNPAID' CHECK (payment_status IN ('UNPAID', 'PAID', 'CANCELLED')),
-  status VARCHAR(24) NOT NULL DEFAULT 'PENDING_PAYMENT' CHECK (status IN ('PENDING_PAYMENT', 'QUEUED', 'COOKING', 'READY', 'COMPLETED')),
+  status VARCHAR(24) NOT NULL DEFAULT 'PENDING_PAYMENT' CHECK (status IN ('PENDING_PAYMENT', 'QUEUED', 'COOKING', 'READY', 'COMPLETED', 'CANCELLED')),
   total_amount INT NOT NULL CHECK (total_amount >= 0),
   estimated_wait_minutes INT NOT NULL DEFAULT 0,
   qris_payload TEXT,
   station_summary TEXT DEFAULT '',
+  order_source VARCHAR(16) NOT NULL DEFAULT 'QR',
+  payment_reference VARCHAR(120) DEFAULT '',
+  payment_settled_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migrasi aman constraint status & kolom sumber/settlement pembayaran orders
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
+ALTER TABLE orders ADD CONSTRAINT orders_status_check
+  CHECK (status IN ('PENDING_PAYMENT', 'QUEUED', 'COOKING', 'READY', 'COMPLETED', 'CANCELLED'));
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_source VARCHAR(16) NOT NULL DEFAULT 'QR';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(120) DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_settled_at TIMESTAMPTZ;
 
 -- 7. Order Items (Detail Item per Pesanan + Status Check-Off Koki)
 CREATE TABLE IF NOT EXISTS order_items (
@@ -111,16 +153,31 @@ CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
 -- Outlet: KS-8616 — Tellcome F&B Outlet
 -- =============================================================================
 
-INSERT INTO tenants (id, store_code, outlet_name, email, address, is_active)
+INSERT INTO tenants (
+  id, store_code, outlet_name, email, address,
+  bank_name, bank_account_number, bank_account_holder, qris_merchant_id, is_active
+)
 VALUES (
   '11111111-1111-4111-8111-111111118616',
   'KS-8616',
   'Tellcome F&B Outlet',
   'outlet@tellcome.id',
   'Jl. Telekomunikasi No. 1, Bandung',
+  'BCA',
+  '8840219988',
+  'PT Tellcome Kuliner Nusantara',
+  'ID10203040508616',
   TRUE
 )
 ON CONFLICT (id) DO NOTHING;
+
+UPDATE tenants
+SET bank_name = 'BCA',
+    bank_account_number = '8840219988',
+    bank_account_holder = 'PT Tellcome Kuliner Nusantara',
+    qris_merchant_id = 'ID10203040508616'
+WHERE id = '11111111-1111-4111-8111-111111118616'
+  AND bank_account_number = '';
 
 -- Staf dengan PIN 4 digit
 INSERT INTO users (id, tenant_id, name, role, pin_code, is_active)

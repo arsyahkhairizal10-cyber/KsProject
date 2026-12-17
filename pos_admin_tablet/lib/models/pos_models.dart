@@ -23,7 +23,7 @@ enum PosNavTab {
       case PosNavTab.cashier:
         return 'POS & Admin';
       case PosNavTab.qrVerification:
-        return 'Antrean Verifikasi Bayar QR';
+        return 'Pesanan Masuk & Aktif';
       case PosNavTab.menuAndStation:
         return 'Admin Manajemen Menu & Stasiun';
       case PosNavTab.tableAndQr:
@@ -31,6 +31,173 @@ enum PosNavTab {
       case PosNavTab.dailyReport:
         return 'Laporan Penjualan Harian';
     }
+  }
+}
+
+class PosOutletSession {
+  const PosOutletSession({
+    required this.tenantId,
+    required this.storeCode,
+    required this.outletName,
+    this.businessType = 'Restoran',
+    this.ownerName = '',
+    this.phone = '',
+    this.city = '',
+    this.email = '',
+    this.address = '',
+    this.bankName = '',
+    this.bankAccountNumber = '',
+    this.bankAccountHolder = '',
+    this.qrisMerchantId = '',
+    this.qrisStaticPayload = '',
+    this.token = '',
+    this.userName = '',
+    this.userRole = 'OWNER',
+  });
+
+  final String tenantId;
+  final String storeCode;
+  final String outletName;
+  final String businessType;
+  final String ownerName;
+  final String phone;
+  final String city;
+  final String email;
+  final String address;
+  final String bankName;
+  final String bankAccountNumber;
+  final String bankAccountHolder;
+  final String qrisMerchantId;
+  final String qrisStaticPayload;
+  final String token;
+  final String userName;
+  final String userRole;
+
+  bool get hasStaticQris => qrisStaticPayload.trim().startsWith('000201');
+
+  bool get hasBankAccount =>
+      hasStaticQris ||
+      (bankName.trim().isNotEmpty && bankAccountNumber.trim().isNotEmpty);
+
+  String get bankDisplaySummary {
+    if (bankName.trim().isNotEmpty && bankAccountNumber.trim().isNotEmpty) {
+      final holder = bankAccountHolder.trim().isEmpty
+          ? outletName
+          : bankAccountHolder.trim();
+      return '$bankName • $bankAccountNumber a.n. $holder';
+    }
+    if (hasStaticQris) return 'QRIS Resmi $outletName';
+    return 'QRIS resmi toko belum diatur';
+  }
+
+  factory PosOutletSession.fromAuthResponse(Map<String, dynamic> decoded) {
+    final outlet = decoded['outlet'] is Map<String, dynamic>
+        ? decoded['outlet'] as Map<String, dynamic>
+        : decoded;
+    final user = decoded['user'] is Map<String, dynamic>
+        ? decoded['user'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return PosOutletSession(
+      tenantId:
+          (decoded['tenant_id'] ?? outlet['tenant_id'] ?? outlet['id'] ?? '')
+              .toString(),
+      storeCode: (outlet['store_code'] ?? '').toString(),
+      outletName:
+          (outlet['outlet_name'] ?? outlet['cafe_name'] ?? 'Outlet').toString(),
+      businessType: (outlet['business_type'] ?? 'Restoran').toString(),
+      ownerName: (outlet['owner_name'] ?? '').toString(),
+      phone: (outlet['phone'] ?? '').toString(),
+      city: (outlet['city'] ?? '').toString(),
+      email: (outlet['email'] ?? '').toString(),
+      address: (outlet['address'] ?? '').toString(),
+      bankName: (outlet['bank_name'] ?? '').toString(),
+      bankAccountNumber: (outlet['bank_account_number'] ?? '').toString(),
+      bankAccountHolder: (outlet['bank_account_holder'] ?? '').toString(),
+      qrisMerchantId: (outlet['qris_merchant_id'] ?? '').toString(),
+      qrisStaticPayload: (outlet['qris_static_payload'] ?? '').toString(),
+      token: (decoded['token'] ?? '').toString(),
+      userName: (user['name'] ?? outlet['owner_name'] ?? '').toString(),
+      userRole: (user['role'] ?? 'OWNER').toString(),
+    );
+  }
+
+  PosOutletSession copyWith({
+    String? outletName,
+    String? businessType,
+    String? ownerName,
+    String? phone,
+    String? city,
+    String? email,
+    String? address,
+    String? bankName,
+    String? bankAccountNumber,
+    String? bankAccountHolder,
+    String? qrisMerchantId,
+    String? qrisStaticPayload,
+    String? token,
+    String? userName,
+    String? userRole,
+  }) {
+    return PosOutletSession(
+      tenantId: tenantId,
+      storeCode: storeCode,
+      outletName: outletName ?? this.outletName,
+      businessType: businessType ?? this.businessType,
+      ownerName: ownerName ?? this.ownerName,
+      phone: phone ?? this.phone,
+      city: city ?? this.city,
+      email: email ?? this.email,
+      address: address ?? this.address,
+      bankName: bankName ?? this.bankName,
+      bankAccountNumber: bankAccountNumber ?? this.bankAccountNumber,
+      bankAccountHolder: bankAccountHolder ?? this.bankAccountHolder,
+      qrisMerchantId: qrisMerchantId ?? this.qrisMerchantId,
+      qrisStaticPayload: qrisStaticPayload ?? this.qrisStaticPayload,
+      token: token ?? this.token,
+      userName: userName ?? this.userName,
+      userRole: userRole ?? this.userRole,
+    );
+  }
+}
+
+class PosStaffMember {
+  const PosStaffMember({
+    required this.id,
+    required this.name,
+    required this.role,
+    required this.pinCode,
+    this.email = '',
+  });
+
+  final String id;
+  final String name;
+  final String role;
+  final String pinCode;
+  final String email;
+
+  String get roleLabel {
+    switch (role.toUpperCase()) {
+      case 'OWNER':
+        return 'Pemilik (Owner)';
+      case 'CASHIER':
+        return 'Kasir POS';
+      case 'HEAD_CHEF':
+        return 'Kepala Koki';
+      case 'CHEF':
+        return 'Koki Dapur';
+      default:
+        return role;
+    }
+  }
+
+  factory PosStaffMember.fromJson(Map<String, dynamic> json) {
+    return PosStaffMember(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      role: (json['role'] ?? 'CASHIER').toString(),
+      pinCode: (json['pin_code'] ?? json['pinCode'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+    );
   }
 }
 
@@ -67,6 +234,7 @@ class PosMenu {
     required this.stationCode,
     required this.stationFullName,
     required this.isAvailable,
+    this.stationId,
   });
 
   final String id;
@@ -77,8 +245,23 @@ class PosMenu {
   final String stationCode;
   final String stationFullName;
   final bool isAvailable;
+  final String? stationId;
 
   String get stationName => stationFullName;
+
+  /// Menandakan apakah menu ini termasuk kategori Minuman / Stasiun Bar
+  /// (ditangani langsung di kasir/barista, tidak dikirim ke layar KDS Dapur).
+  bool get isDrinkOrBar {
+    final cat = category.toLowerCase();
+    final st = '$stationCode $stationFullName'.toLowerCase();
+    final catMatch = RegExp(
+      r'\b(minuman|drink|beverage|kopi|coffee|tea|teh|jus|juice|bar)\b',
+    ).hasMatch(cat);
+    final stMatch = RegExp(
+      r'\b(bar|minuman|beverage|drink|barista)\b',
+    ).hasMatch(st);
+    return catMatch || stMatch;
+  }
 
   factory PosMenu.fromJson(Map<String, dynamic> json) {
     final avail = json['is_available'] ?? json['isAvailable'] ?? true;
@@ -96,6 +279,7 @@ class PosMenu {
       stationFullName: rawStation,
       isAvailable:
           avail is bool ? avail : avail.toString().toLowerCase() == 'true',
+      stationId: json['station_id']?.toString(),
     );
   }
 
@@ -107,6 +291,7 @@ class PosMenu {
     String? stationCode,
     String? stationFullName,
     bool? isAvailable,
+    String? stationId,
   }) {
     return PosMenu(
       id: id,
@@ -117,6 +302,7 @@ class PosMenu {
       stationCode: stationCode ?? this.stationCode,
       stationFullName: stationFullName ?? this.stationFullName,
       isAvailable: isAvailable ?? this.isAvailable,
+      stationId: stationId ?? this.stationId,
     );
   }
 }
@@ -162,6 +348,21 @@ class PosTableQr {
 
   String qrOrderUrl(String storeCode) => '/order/$storeCode/$tableToken';
 
+  factory PosTableQr.fromJson(Map<String, dynamic> json) {
+    final occ = json['is_occupied'] ?? json['isOccupied'] ?? false;
+    return PosTableQr(
+      id: (json['id'] ?? '').toString(),
+      tableNumber:
+          (json['table_number'] ?? json['tableNumber'] ?? '').toString(),
+      tableLabel:
+          (json['table_label'] ?? json['tableLabel'] ?? 'Meja').toString(),
+      tableToken:
+          (json['table_token'] ?? json['tableToken'] ?? '').toString(),
+      capacity: _toInt(json['capacity'], fallback: 4),
+      isOccupied: occ is bool ? occ : occ.toString().toLowerCase() == 'true',
+    );
+  }
+
   PosTableQr copyWith({bool? isOccupied}) {
     return PosTableQr(
       id: id,
@@ -181,6 +382,9 @@ class PosOrderItem {
     required this.quantity,
     required this.lineTotal,
     this.note = '',
+    this.category = '',
+    this.stationCode = '',
+    this.stationName = '',
   });
 
   final String id;
@@ -188,14 +392,40 @@ class PosOrderItem {
   final int quantity;
   final int lineTotal;
   final String note;
+  final String category;
+  final String stationCode;
+  final String stationName;
+
+  bool get isDrinkOrBar {
+    final cat = category.toLowerCase();
+    final st = '$stationCode $stationName'.toLowerCase();
+    if (RegExp(
+      r'\b(minuman|drink|beverage|kopi|coffee|tea|teh|jus|juice|bar)\b',
+    ).hasMatch(cat)) {
+      return true;
+    }
+    return RegExp(r'\b(bar|minuman|beverage|drink|barista)\b').hasMatch(st);
+  }
 
   factory PosOrderItem.fromJson(Map<String, dynamic> json) {
+    final qty = _toInt(json['quantity'], fallback: 1);
+    final unit = _toInt(json['unit_price'] ?? json['unitPrice']);
+    final lineTotal = _toInt(
+      json['line_total'] ?? json['lineTotal'],
+      fallback: unit * qty,
+    );
     return PosOrderItem(
       id: (json['id'] ?? '').toString(),
-      menuName: (json['menuName'] ?? json['name'] ?? '').toString(),
-      quantity: _toInt(json['quantity'], fallback: 1),
-      lineTotal: _toInt(json['line_total'] ?? json['unitPrice']),
+      menuName: (json['menuName'] ?? json['menu_name'] ?? json['name'] ?? '')
+          .toString(),
+      quantity: qty,
+      lineTotal: lineTotal > 0 ? lineTotal : unit * qty,
       note: (json['note'] ?? '').toString(),
+      category: (json['menu_category'] ?? json['category'] ?? '').toString(),
+      stationCode:
+          (json['station_code'] ?? json['stationCode'] ?? '').toString(),
+      stationName:
+          (json['station_name'] ?? json['stationName'] ?? '').toString(),
     );
   }
 }
@@ -212,7 +442,11 @@ class PosOrder {
     required this.totalAmount,
     required this.items,
     required this.createdAt,
-    this.elapsedDisplay = '01:45',
+    this.updatedAt,
+    this.estimatedWaitMinutes = 0,
+    this.elapsedDisplay = '00:00',
+    this.orderSource = 'QR',
+    this.isBarOnly = false,
   });
 
   final String id;
@@ -225,10 +459,48 @@ class PosOrder {
   final int totalAmount;
   final List<PosOrderItem> items;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+  final int estimatedWaitMinutes;
   final String elapsedDisplay;
+  final String orderSource;
+  final bool isBarOnly;
 
+  bool get isCancelled =>
+      status.toUpperCase() == 'CANCELLED' ||
+      paymentStatus.toUpperCase() == 'CANCELLED';
+
+  bool get isQris => paymentMethod.toUpperCase() == 'QRIS';
+
+  /// Hanya pesanan **Bayar Tunai di Kasir** yang menunggu verifikasi manual kasir.
+  /// Pembayaran QRIS langsung masuk ke rekening toko & diverifikasi otomatis.
   bool get isPendingVerification =>
-      status == 'PENDING_PAYMENT' || paymentStatus == 'UNPAID';
+      !isCancelled &&
+      !isQris &&
+      (status.toUpperCase() == 'PENDING_PAYMENT' ||
+          paymentStatus.toUpperCase() == 'UNPAID');
+
+  bool get isCompleted => status.toUpperCase() == 'COMPLETED';
+
+  /// Pesanan sudah lunas, tetapi masih diproses di Dapur (KDS) atau Area Bar
+  /// sehingga HARUS tampil di Pusat Pesanan Aktif POS (BELUM masuk Laporan Penjualan).
+  bool get isActiveInProgress =>
+      !isCancelled &&
+      !isPendingVerification &&
+      !isUnpaidQris &&
+      !isCompleted;
+
+  /// Hanya pesanan yang benar-benar SELESAI (COMPLETED) atau DIBATALKAN (CANCELLED)
+  /// yang masuk ke Laporan Penjualan Harian.
+  bool get isFinalizedForReport => isCompleted || isCancelled;
+
+  bool get hasBarItems =>
+      isBarOnly || items.any((PosOrderItem it) => it.isDrinkOrBar);
+
+  bool get isUnpaidQris =>
+      !isCancelled &&
+      isQris &&
+      (status.toUpperCase() == 'PENDING_PAYMENT' ||
+          paymentStatus.toUpperCase() == 'UNPAID');
 
   String get displayOrderCode =>
       orderNumber.startsWith('#') ? orderNumber : '#$orderNumber';
@@ -263,10 +535,24 @@ class PosOrder {
           .toList(),
       createdAt: DateTime.tryParse((json['created_at'] ?? '').toString()) ??
           DateTime.now(),
+      updatedAt: DateTime.tryParse((json['updated_at'] ?? '').toString()),
+      estimatedWaitMinutes: _toInt(
+        json['estimated_wait_minutes'] ?? json['estimatedWaitMinutes'],
+      ),
+      orderSource:
+          (json['order_source'] ?? json['orderSource'] ?? 'QR').toString(),
+      isBarOnly:
+          (json['is_bar_only'] ?? json['isBarOnly']) == true,
     );
   }
 
-  PosOrder copyWith({String? status, String? paymentStatus}) {
+  PosOrder copyWith({
+    String? status,
+    String? paymentStatus,
+    List<PosOrderItem>? items,
+    String? orderSource,
+    bool? isBarOnly,
+  }) {
     return PosOrder(
       id: id,
       orderNumber: orderNumber,
@@ -276,9 +562,13 @@ class PosOrder {
       paymentStatus: paymentStatus ?? this.paymentStatus,
       status: status ?? this.status,
       totalAmount: totalAmount,
-      items: items,
+      items: items ?? this.items,
       createdAt: createdAt,
+      updatedAt: updatedAt,
+      estimatedWaitMinutes: estimatedWaitMinutes,
       elapsedDisplay: elapsedDisplay,
+      orderSource: orderSource ?? this.orderSource,
+      isBarOnly: isBarOnly ?? this.isBarOnly,
     );
   }
 }

@@ -37,8 +37,12 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
 
   StreamSubscription<QrMenuStockEvent>? _stockSub;
   StreamSubscription<QrOrderStatusEvent>? _orderStatusSub;
+  StreamSubscription<QrStationLoadEvent>? _stationLoadSub;
 
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _manualStoreCtrl = TextEditingController();
+  final TextEditingController _manualTableCtrl = TextEditingController();
+  late QrRouteParams _activeRouteParams;
 
   bool _isResolvingTable = true;
   bool _isLoadingMenus = false;
@@ -48,6 +52,9 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
   List<QrMenuItem> _menus = <QrMenuItem>[];
   List<String> _categories = <String>[];
   int _estimatedWaitMinutes = 0;
+  bool _isRushHour = false;
+  bool _balancingActive = false;
+  bool _isSilentSyncing = false;
 
   String _searchQuery = '';
   String _selectedCategory = _allCategoryLabel;
@@ -61,6 +68,7 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
     super.initState();
     _ownsService = widget.orderService == null;
     _service = widget.orderService ?? QrOrderService();
+    _activeRouteParams = widget.routeParams;
 
     _stockSub = _service.onMenuStockChanged.listen((QrMenuStockEvent event) {
       if (!mounted) return;
@@ -95,6 +103,17 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
       }
     });
 
+    _stationLoadSub =
+        _service.onStationLoadUpdated.listen((QrStationLoadEvent event) {
+      if (!mounted) return;
+      setState(() {
+        _estimatedWaitMinutes = event.estimatedWaitMinutes;
+        _isRushHour = event.isRushHour;
+        _balancingActive = event.balancingActive;
+      });
+      _reloadMenusSilently();
+    });
+
     _initializeTableAndMenus();
   }
 
@@ -102,7 +121,10 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
   void dispose() {
     _stockSub?.cancel();
     _orderStatusSub?.cancel();
+    _stationLoadSub?.cancel();
     _searchController.dispose();
+    _manualStoreCtrl.dispose();
+    _manualTableCtrl.dispose();
     if (_ownsService) {
       _service.dispose();
     }
@@ -110,7 +132,7 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
   }
 
   Future<void> _initializeTableAndMenus() async {
-    if (!widget.routeParams.isValid) {
+    if (!_activeRouteParams.isValid) {
       setState(() {
         _isResolvingTable = false;
         _isInvalidTable = true;
@@ -124,8 +146,8 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
     });
 
     final resolvedSession = await _service.fetchOutletTable(
-      storeCode: widget.routeParams.storeCode,
-      tableToken: widget.routeParams.tableToken,
+      storeCode: _activeRouteParams.storeCode,
+      tableToken: _activeRouteParams.tableToken,
     );
 
     if (!mounted) return;
@@ -154,6 +176,16 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
     await _reloadMenusOnly();
   }
 
+  void _openManualTableSession() {
+    final store = _manualStoreCtrl.text.trim();
+    final table = _manualTableCtrl.text.trim();
+    if (store.isEmpty || table.isEmpty) return;
+    setState(() {
+      _activeRouteParams = QrRouteParams(storeCode: store, tableToken: table);
+    });
+    _initializeTableAndMenus();
+  }
+
   Future<void> _reloadMenusOnly() async {
     final session = _session;
     if (session == null) return;
@@ -172,12 +204,37 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
       _menus = result.menus;
       _categories = result.categories;
       _estimatedWaitMinutes = result.estimatedWaitMinutes;
+      _isRushHour = result.isRushHour;
+      _balancingActive = result.balancingActive;
       if (_selectedCategory != _allCategoryLabel &&
           !_categories.contains(_selectedCategory)) {
         _selectedCategory = _allCategoryLabel;
       }
       _isLoadingMenus = false;
     });
+  }
+
+  /// Menyegarkan urutan katalog & estimasi waktu per menu dari Balancing Engine
+  /// secara diam-diam saat event `station:load_updated` diterima via WebSocket.
+  Future<void> _reloadMenusSilently() async {
+    final session = _session;
+    if (session == null || _isSilentSyncing || _isLoadingMenus) return;
+    _isSilentSyncing = true;
+    try {
+      final result = await _service.fetchMenus(
+        tenantId: session.tenantId,
+        storeCode: session.storeCode,
+      );
+      if (!mounted || result.menus.isEmpty) return;
+      setState(() {
+        _menus = result.menus;
+        _categories = result.categories;
+        _isRushHour = result.isRushHour || _isRushHour;
+        _balancingActive = result.balancingActive;
+      });
+    } finally {
+      _isSilentSyncing = false;
+    }
   }
 
   List<String> get _categoryTabs => _categories.isEmpty
@@ -359,8 +416,9 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
   }
 
   Widget _buildInvalidQrState() {
+    final hasParams = _activeRouteParams.isValid;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Container(
           padding: const EdgeInsets.all(24),
@@ -371,47 +429,161 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  color: QrAppPalette.primaryOrangeSoftBg,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: QrAppPalette.primaryOrangeBorder),
-                ),
-                alignment: Alignment.center,
-                child: const Icon(
-                  Icons.qr_code_scanner_rounded,
-                  size: 28,
-                  color: QrAppPalette.primaryOrange,
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.asset(
+                    'assets/images/logo_kitchen_synch.png',
+                    key: const ValueKey<String>('qr_brand_logo'),
+                    width: 60,
+                    height: 60,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: QrAppPalette.primaryOrangeSoftBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border:
+                            Border.all(color: QrAppPalette.primaryOrangeBorder),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.qr_code_scanner_rounded,
+                        size: 28,
+                        color: QrAppPalette.primaryOrange,
+                      ),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
-              const Text(
-                'QR Code Meja Tidak Valid atau Tidak Ditemukan',
+              Text(
+                hasParams
+                    ? 'QR Code Meja Tidak Valid atau Tidak Ditemukan'
+                    : 'Pindai QR Code Meja Outlet',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: QrAppPalette.darkTextPrimary,
-                  fontSize: 16,
+                  fontSize: 16.5,
                   fontWeight: FontWeight.w800,
                   height: 1.3,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Silakan pindai ulang QR Code resmi yang tertera di meja outlet atau hubungi staf kami.',
+              Text(
+                hasParams
+                    ? 'Silakan pindai ulang QR Code resmi di meja outlet atau periksa Kode Toko dan Token Meja di bawah ini.'
+                    : 'Pindai QR Code pada meja outlet untuk membuka menu, atau masukkan Kode Toko & Token Meja secara manual.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: QrAppPalette.darkTextSecondary,
                   fontSize: 12.5,
                   height: 1.45,
                 ),
               ),
-              if (widget.routeParams.isValid) ...<Widget>[
-                const SizedBox(height: 18),
+              const SizedBox(height: 18),
+              TextField(
+                key: const ValueKey<String>('qr_manual_store'),
+                controller: _manualStoreCtrl,
+                style: const TextStyle(
+                  color: QrAppPalette.darkTextPrimary,
+                  fontSize: 13,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Kode Toko Outlet',
+                  hintStyle: const TextStyle(
+                    color: QrAppPalette.darkTextSecondary,
+                    fontSize: 12.5,
+                  ),
+                  filled: true,
+                  fillColor: QrAppPalette.darkCanvas,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.darkBorder),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.darkBorder),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.primaryOrange),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey<String>('qr_manual_table'),
+                controller: _manualTableCtrl,
+                style: const TextStyle(
+                  color: QrAppPalette.darkTextPrimary,
+                  fontSize: 13,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Token Meja QR',
+                  hintStyle: const TextStyle(
+                    color: QrAppPalette.darkTextSecondary,
+                    fontSize: 12.5,
+                  ),
+                  filled: true,
+                  fillColor: QrAppPalette.darkCanvas,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.darkBorder),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.darkBorder),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide:
+                        const BorderSide(color: QrAppPalette.primaryOrange),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                height: 44,
+                child: ElevatedButton(
+                  key: const ValueKey<String>('qr_manual_submit'),
+                  onPressed: _openManualTableSession,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: QrAppPalette.primaryOrange,
+                    foregroundColor: const Color(0xFF0B0C0E),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: const Text(
+                    'Buka Menu Meja',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              if (hasParams) ...<Widget>[
+                const SizedBox(height: 10),
                 SizedBox(
-                  height: 42,
+                  height: 40,
                   child: OutlinedButton.icon(
                     onPressed: _initializeTableAndMenus,
                     style: OutlinedButton.styleFrom(
@@ -424,7 +596,7 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
                     ),
                     icon: const Icon(
                       Icons.refresh_rounded,
-                      size: 17,
+                      size: 16,
                       color: QrAppPalette.primaryOrange,
                     ),
                     label: const Text(
@@ -615,18 +787,27 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: QrAppPalette.primaryOrange,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: const Icon(
-                  Icons.restaurant_rounded,
-                  color: Colors.white,
-                  size: 19,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  'assets/images/logo_kitchen_synch.png',
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: QrAppPalette.primaryOrange,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.restaurant_rounded,
+                      color: Colors.white,
+                      size: 19,
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -675,42 +856,64 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
               decoration: BoxDecoration(
                 color: QrAppPalette.darkSurface,
                 borderRadius: BorderRadius.circular(QrAppPalette.cardRadius),
-                border: Border.all(color: QrAppPalette.darkBorder),
+                border: Border.all(
+                  color: _isRushHour
+                      ? QrAppPalette.primaryOrange
+                      : QrAppPalette.darkBorder,
+                ),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Icon(
-                    Icons.access_time_rounded,
-                    size: 16,
-                    color: QrAppPalette.primaryOrange,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: RichText(
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      text: TextSpan(
-                        style: const TextStyle(
-                          fontFamily: 'Plus Jakarta Sans',
-                          color: QrAppPalette.darkTextSecondary,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                        children: <InlineSpan>[
-                          const TextSpan(
-                            text: 'Estimasi penyajian dapur saat ini ',
-                          ),
-                          TextSpan(
-                            text: '~$waitMinutes menit',
+                  Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.access_time_rounded,
+                        size: 16,
+                        color: QrAppPalette.primaryOrange,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: RichText(
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          text: TextSpan(
                             style: const TextStyle(
-                              color: QrAppPalette.primaryOrange,
-                              fontWeight: FontWeight.w800,
+                              fontFamily: 'Plus Jakarta Sans',
+                              color: QrAppPalette.darkTextSecondary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
                             ),
+                            children: <InlineSpan>[
+                              const TextSpan(
+                                text: 'Estimasi penyajian dapur saat ini ',
+                              ),
+                              TextSpan(
+                                text: '~$waitMinutes menit',
+                                style: const TextStyle(
+                                  color: QrAppPalette.primaryOrange,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_balancingActive) ...<Widget>[
+                    const SizedBox(height: 5),
+                    Text(
+                      _isRushHour
+                          ? 'Jam sibuk (Rush Hour) • Menu lebih cepat diprioritaskan di atas'
+                          : 'Balancing Engine aktif • Menu lebih cepat diprioritaskan di atas',
+                      style: const TextStyle(
+                        color: QrAppPalette.darkTextSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -752,7 +955,7 @@ class _QrMenuScreenState extends State<QrMenuScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Pesanan ${activeOrder.displayOrderNumber} • ${activeOrder.stage.shortTitle}',
+                    'Pesanan ${activeOrder.displayOrderNumber} • ${activeOrder.effectiveStageLabel}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

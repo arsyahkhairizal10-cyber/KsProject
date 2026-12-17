@@ -1,0 +1,11 @@
+﻿Kode Skenario,Regime Beban,Deskripsi Skenario,Order Aktif,Menu Target,Stasiun Target,Antrean Q / C (Porsi),Estimasi Balancing Engine (mnt),Ground Truth Simulator (mnt),Error Absolut (mnt),Error Persentase (%),Rush Hour,Reordering Katalog,Menu Peringkat #1,Waktu Hitung (ms),Status
+SC-01,Normal,Idle / Awal Buka (0 Antrean),0,Nasi Goreng Spesial,ST-01 Wok,0 Q / 0 C,8,8,0,0,TIDAK,NORMAL,Tahu Tempe Mendoan,5.423,PASS
+SC-02,Normal,Normal Ringan (1 Order Wok Dimasak),1,Nasi Goreng Spesial,ST-01 Wok,0 Q / 2 C,10,9.15,0.85,9.29,TIDAK,NORMAL,Tahu Tempe Mendoan,0.581,PASS
+SC-03,Normal,Normal Seimbang (2 Order Wok + 1 Order Grill),3,Iga Bakar Madu,ST-02 Grill & Fryer,0 Q / 2 C,14,13.15,0.85,6.46,TIDAK,AKTIF,Es Kopi Susu Aren,1.253,PASS
+SC-04,Sibuk,Sibuk Makan Siang (4 Order Grill + 2 Order Wok),6,Iga Bakar Madu,ST-02 Grill & Fryer,6 Q / 2 C,21,20.35,0.65,3.19,YA,AKTIF,Es Kopi Susu Aren,0.396,PASS
+SC-05,Rush Hour,Rush Hour Single-Station (8 Order / 14 Porsi ST-02 Grill),8,Iga Bakar Madu,ST-02 Grill & Fryer,12 Q / 2 C,29,27.55,1.45,5.26,YA,AKTIF,Es Kopi Susu Aren,0.337,PASS
+SC-06,Rush Hour,Isolasi Stasiun Longgar (Pesan Wok saat ST-02 Grill Padat),8,Nasi Goreng Spesial,ST-01 Wok,0 Q / 0 C,8,8,0,0,YA,AKTIF,Es Kopi Susu Aren,0.207,PASS
+SC-07,Rush Hour,Rush Hour Multi-Station (6 Grill + 5 Wok + 2 Bar),13,Nasi Goreng Spesial,ST-01 Wok,6 Q / 4 C,18,17.5,0.5,2.86,YA,AKTIF,Es Kopi Susu Aren,0.232,PASS
+SC-08,Peak Surge,Puncak Ekstrem (12 Order / 24 Porsi di ST-02 Grill),12,Iga Bakar Madu,ST-02 Grill & Fryer,18 Q / 6 C,39,37.06,1.94,5.23,YA,AKTIF,Es Kopi Susu Aren,0.283,PASS
+SC-09,Recovery,Pemulihan Bertahap 50% (Sisa 3 Order Grill Dimasak),3,Iga Bakar Madu,ST-02 Grill & Fryer,0 Q / 6 C,16,15.46,0.54,3.49,TIDAK,AKTIF,Es Kopi Susu Aren,0.199,PASS
+SC-10,Recovery,Pemulihan Penuh / Cool-Down (0 Antrean Aktif),0,Iga Bakar Madu,ST-02 Grill & Fryer,0 Q / 0 C,12,12,0,0,TIDAK,NORMAL,Tahu Tempe Mendoan,0.12,PASS

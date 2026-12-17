@@ -17,6 +17,21 @@ class MenuStockChangeEvent {
   final bool isAvailable;
 }
 
+/// Payload event `station:load_updated` dari WebSocket Balancing Engine.
+class KdsStationLoadEvent {
+  const KdsStationLoadEvent({
+    required this.estimatedWaitMinutes,
+    required this.activeOrdersCount,
+    this.queuedCount = 0,
+    this.cookingCount = 0,
+  });
+
+  final int estimatedWaitMinutes;
+  final int activeOrdersCount;
+  final int queuedCount;
+  final int cookingCount;
+}
+
 /// Servis Real-Time WebSocket (Socket.IO) multi-tenant untuk KDS Dapur (WBS 1.3.4 / 1.3.7).
 ///
 /// - Terhubung ke [ApiConfig.socketUrl] dengan header multi-tenant
@@ -32,7 +47,7 @@ class KdsSocketService {
   }) : enableRealtime = enableRealtime ??
             const bool.fromEnvironment(
               'KDS_ENABLE_NETWORK',
-              defaultValue: false,
+              defaultValue: true,
             );
 
   final bool enableRealtime;
@@ -51,6 +66,8 @@ class KdsSocketService {
       StreamController<KitchenTicket>.broadcast();
   final StreamController<MenuStockChangeEvent> _menuStockController =
       StreamController<MenuStockChangeEvent>.broadcast();
+  final StreamController<KdsStationLoadEvent> _stationLoadController =
+      StreamController<KdsStationLoadEvent>.broadcast();
 
   bool get isConnected => isConnectedNotifier.value;
 
@@ -63,6 +80,9 @@ class KdsSocketService {
 
   Stream<MenuStockChangeEvent> get onMenuStockChanged =>
       _menuStockController.stream;
+
+  Stream<KdsStationLoadEvent> get onStationLoadUpdated =>
+      _stationLoadController.stream;
 
   /// Membuka koneksi Socket.IO ke [ApiConfig.socketUrl] dan bergabung ke room
   /// `tenant_${tenantId}_kds`.
@@ -89,7 +109,7 @@ class KdsSocketService {
     final roomName = ApiConfig.kdsRoomName(_activeTenantId);
 
     final optionBuilder = io.OptionBuilder()
-        .setTransports(<String>['websocket'])
+        .setTransports(<String>['websocket', 'polling'])
         .disableAutoConnect()
         .enableReconnection()
         .setReconnectionDelay(2000)
@@ -142,6 +162,28 @@ class KdsSocketService {
       final event = _parseMenuStockPayload(payload);
       if (event != null && !_menuStockController.isClosed) {
         _menuStockController.add(event);
+      }
+    });
+
+    socket.on('station:load_updated', (dynamic payload) {
+      if (payload is Map<String, dynamic> && !_stationLoadController.isClosed) {
+        final wait = payload['estimated_wait_minutes'];
+        final active = payload['active_orders_count'];
+        final queued = payload['queued_count'];
+        final cooking = payload['cooking_count'];
+        _stationLoadController.add(
+          KdsStationLoadEvent(
+            estimatedWaitMinutes:
+                wait is num ? wait.toInt() : int.tryParse('$wait') ?? 0,
+            activeOrdersCount:
+                active is num ? active.toInt() : int.tryParse('$active') ?? 0,
+            queuedCount:
+                queued is num ? queued.toInt() : int.tryParse('$queued') ?? 0,
+            cookingCount: cooking is num
+                ? cooking.toInt()
+                : int.tryParse('$cooking') ?? 0,
+          ),
+        );
       }
     });
 
@@ -272,5 +314,6 @@ class KdsSocketService {
     _orderNewController.close();
     _orderStatusController.close();
     _menuStockController.close();
+    _stationLoadController.close();
   }
 }

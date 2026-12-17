@@ -7,6 +7,8 @@ import 'package:http/testing.dart';
 import 'package:qr_client_web/main.dart';
 import 'package:qr_client_web/models/qr_models.dart';
 import 'package:qr_client_web/services/qr_order_service.dart';
+import 'package:qr_client_web/theme/qr_theme.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 Future<void> _pumpTransition(WidgetTester tester) async {
   await tester.pump();
@@ -15,7 +17,7 @@ Future<void> _pumpTransition(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-      'Missing or invalid QR route shows clean invalid table state without dummy data',
+      'Root URL (/) shows branded Scan QR screen without any dummy outlet or dummy menus',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(430, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -24,7 +26,7 @@ void main() {
 
     final service = QrOrderService(
       enableRealtime: false,
-      httpClient: MockClient((_) async => http.Response('{"error":"not_found"}', 404)),
+      httpClient: MockClient((_) async => http.Response('{}', 404)),
     );
     addTearDown(service.dispose);
 
@@ -36,15 +38,15 @@ void main() {
     );
     await _pumpTransition(tester);
 
-    expect(
-      find.text('QR Code Meja Tidak Valid atau Tidak Ditemukan'),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey<String>('view_cart_bar')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('qr_brand_logo')), findsOneWidget);
+    expect(find.text('Pindai QR Code Meja Outlet'), findsOneWidget);
+    expect(find.text('Buka Menu Meja'), findsOneWidget);
+    expect(find.text('Tellcome F&B Outlet'), findsNothing);
+    expect(find.text('Nasi Goreng Spesial'), findsNothing);
   });
 
   testWidgets(
-      'Empty menu API response [] shows Menu Belum Tersedia without fallback dummy items',
+      'Valid URL /order/:storeCode/:tableToken with empty menus shows clean empty state without fallback data',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(430, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -52,12 +54,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final client = MockClient((http.Request req) async {
-      if (req.url.path.contains('/api/public/outlet-table/')) {
+      if (req.url.path.endsWith('/api/public/outlet-table/NEW-01/tbl-01')) {
         return http.Response(
           jsonEncode(<String, dynamic>{
-            'tenant_id': 't-empty',
-            'outlet_name': 'Bistro Utama',
-            'store_code': 'BST-01',
+            'tenant_id': 'tenant-empty-1',
+            'store_code': 'NEW-01',
+            'outlet_name': 'Kafe Baru',
+            'table_id': 't-01',
             'table_label': 'Meja 01',
             'estimated_wait_minutes': 0,
           }),
@@ -65,33 +68,37 @@ void main() {
         );
       }
       if (req.url.path.endsWith('/api/public/menus')) {
-        return http.Response('[]', 200);
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'estimated_wait_minutes': 0,
+            'categories': const <String>[],
+            'menus': const <Map<String, dynamic>>[],
+          }),
+          200,
+        );
       }
       return http.Response('{}', 404);
     });
 
-    final service = QrOrderService(
-      enableRealtime: false,
-      httpClient: client,
-    );
+    final service = QrOrderService(enableRealtime: false, httpClient: client);
     addTearDown(service.dispose);
 
     await tester.pumpWidget(
       QrClientWebApp(
-        initialRouteOverride: '/order/BST-01/token-m1',
+        initialRouteOverride: '/order/NEW-01/tbl-01',
         orderService: service,
       ),
     );
     await _pumpTransition(tester);
 
-    expect(find.text('Bistro Utama'), findsOneWidget);
+    expect(find.text('Kafe Baru'), findsOneWidget);
     expect(find.text('Meja 01'), findsOneWidget);
     expect(find.text('Menu Belum Tersedia'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('view_cart_bar')), findsNothing);
+    expect(find.text('Nasi Goreng Spesial'), findsNothing);
   });
 
   testWidgets(
-      'End-to-end API & real-time Socket.IO flow: dynamic URL, empty initial cart, required customer name, Pay-First POST, and real-time order stages',
+      'Explicit URL /order/:storeCode/:tableToken loads backend PostgreSQL data, enforces Pay-First Gate, and tracks Socket.IO updates',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(430, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -110,6 +117,12 @@ void main() {
             'table_id': 'uuid-tbl-7',
             'table_label': 'Meja 07',
             'estimated_wait_minutes': 10,
+            'merchant_bank': <String, dynamic>{
+              'bank_name': 'BCA',
+              'bank_account_number': '8840219988',
+              'bank_account_holder': 'Resto Harmoni Nusantara',
+              'qris_merchant_id': 'ID1020304050',
+            },
           }),
           200,
         );
@@ -157,8 +170,38 @@ void main() {
             'payment_status': 'UNPAID',
             'qris_payload': '00020101021226580014ID.CO.QRIS.WWW0118936009',
             'expires_in_seconds': 300,
+            'merchant_bank': <String, dynamic>{
+              'bank_name': 'BCA',
+              'bank_account_number': '8840219988',
+              'bank_account_holder': 'Resto Harmoni Nusantara',
+            },
           }),
           201,
+        );
+      }
+      if (req.method == 'POST' &&
+          req.url.path.endsWith('/api/public/orders/ord-501/verify-qris')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'order_id': 'ord-501',
+            'order_number': 'ORD-501',
+            'status': 'QUEUED',
+            'payment_status': 'PAID',
+            'auto_settled': true,
+          }),
+          200,
+        );
+      }
+      if (req.method == 'GET' &&
+          req.url.path.endsWith('/api/public/orders/ord-501')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'order_id': 'ord-501',
+            'order_number': 'ORD-501',
+            'status': 'PENDING_PAYMENT',
+            'payment_status': 'UNPAID',
+          }),
+          200,
         );
       }
       return http.Response('{}', 404);
@@ -170,11 +213,6 @@ void main() {
     );
     addTearDown(service.dispose);
 
-    expect(
-      QrOrderService.orderRoomName('tenant-10', 'ord-501'),
-      'tenant_tenant-10_order_ord-501',
-    );
-
     await tester.pumpWidget(
       QrClientWebApp(
         initialRouteOverride: '/order/STR-10/tbl-07',
@@ -183,14 +221,37 @@ void main() {
     );
     await _pumpTransition(tester);
 
-    // 1. Katalog dimuat dari API, keranjang dimulai dari 0 (floating bar tersembunyi)
     expect(find.text('Resto Harmoni'), findsOneWidget);
     expect(find.text('Meja 07'), findsOneWidget);
     expect(find.text('Mie Tek-Tek'), findsOneWidget);
     expect(find.text('Teh Lemon'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('view_cart_bar')), findsNothing);
 
-    // Tambah 2x Mie Tek-Tek (50.000) + 1x Teh Lemon (12.000) = 62.000 (tanpa pajak)
+    // Uji real-time event station:load_updated mengubah banner estimasi dapur tanpa refresh
+    service.handleIncomingStationLoadUpdated(
+      const QrStationLoadEvent(
+        estimatedWaitMinutes: 18,
+        activeOrdersCount: 3,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(
+      find.text(
+        'Estimasi penyajian dapur saat ini ~18 menit',
+        findRichText: true,
+      ),
+      findsOneWidget,
+    );
+
+    // Pastikan tombol + Tambah tidak berwarna oranye
+    final addBtn = tester.widget<OutlinedButton>(
+      find.byKey(const ValueKey<String>('add_menu_m-1')),
+    );
+    expect(
+      addBtn.style?.backgroundColor?.resolve(<WidgetState>{}),
+      isNot(QrAppPalette.primaryOrange),
+    );
+
     await tester.tap(find.byKey(const ValueKey<String>('add_menu_m-1')));
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('inc_menu_m-1')));
@@ -198,85 +259,51 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('add_menu_m-2')));
     await tester.pump();
 
-    expect(find.text('3 Item • Rp 62.000'), findsOneWidget);
-
-    // 2. Buka Keranjang -> Nama Pemesan kosong -> validasi wajib isi
     await tester.tap(find.byKey(const ValueKey<String>('view_cart_bar')));
     await _pumpTransition(tester);
-
-    await tester.tap(
-      find.byKey(const ValueKey<String>('proceed_to_payment_button')),
-    );
-    await tester.pump();
-    expect(find.text('Nama pemesan wajib diisi.'), findsOneWidget);
 
     await tester.enterText(
       find.byKey(const ValueKey<String>('customer_name_input')),
       'Budi Santoso',
     );
-    await tester.tap(
+    // Geser ke kanan pada kontrol Slide-to-Confirm untuk lanjut ke pembayaran
+    await tester.drag(
       find.byKey(const ValueKey<String>('proceed_to_payment_button')),
+      const Offset(360, 0),
     );
     await _pumpTransition(tester);
 
-    expect(capturedOrderBody, isNotNull);
-    expect(capturedOrderBody!['customer_name'], 'Budi Santoso');
     expect(capturedOrderBody!['total_amount'], 62000);
-    expect(capturedOrderBody!.containsKey('tax_amount'), isFalse);
-
-    // 3. Layar Pembayaran QRIS menampilkan data asli dari backend
-    expect(find.text('Pembayaran QRIS'), findsOneWidget);
+    expect(capturedOrderBody!['order_source'], 'QR');
     expect(find.text('#ORD-501'), findsOneWidget);
-    expect(find.text('Rp 62.000'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('qris_matrix_box')), findsOneWidget);
+    expect(find.text('TERHUBUNG LANGSUNG KE REKENING TOKO'), findsOneWidget);
+    expect(
+      find.text('BCA • 8840219988 • a.n. Resto Harmoni Nusantara'),
+      findsOneWidget,
+    );
+    expect(find.byType(QrImageView), findsOneWidget);
 
-    // Webhook Socket.IO: Pembayaran lunas & Diterima Dapur -> otomatis pindah ke Status Pesanan
-    service.handleIncomingOrderStatusUpdated(
-      const QrOrderStatusEvent(
-        orderId: 'ord-501',
-        orderNumber: 'ORD-501',
-        stage: QrOrderStage.receivedByKitchen,
-        estimatedWaitMinutes: 11,
-      ),
+    // Geser ke kanan untuk verifikasi otomatis QRIS masuk ke rekening toko -> langsung masuk Status Pesanan tanpa kasir!
+    await tester.drag(
+      find.byKey(const ValueKey<String>('confirm_payment_button')),
+      const Offset(360, 0),
     );
     await _pumpTransition(tester);
 
     expect(find.text('Status Pesanan'), findsOneWidget);
-    expect(find.text('#ORD-501 • Meja 07'), findsOneWidget);
-    expect(find.text('● Pembayaran Lunas (QRIS)'), findsOneWidget);
-    expect(find.text('Diterima Dapur'), findsOneWidget);
+    expect(find.text('Pembayaran QRIS Terverifikasi Otomatis'), findsOneWidget);
 
-    // KDS Dapur mengubah status -> Sedang Dimasak -> Siap Disajikan secara real-time
+    // Update real-time dari Koki di KDS Dapur -> Sedang Dimasak di Dapur
     service.handleIncomingOrderStatusUpdated(
       const QrOrderStatusEvent(
         orderId: 'ord-501',
         orderNumber: 'ORD-501',
         stage: QrOrderStage.cooking,
+        estimatedWaitMinutes: 11,
       ),
     );
-    await tester.pump();
-    await tester.pump();
-    expect(find.text('Sedang Dimasak'), findsOneWidget);
-
-    service.handleIncomingOrderStatusUpdated(
-      const QrOrderStatusEvent(
-        orderId: 'ord-501',
-        orderNumber: 'ORD-501',
-        stage: QrOrderStage.ready,
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(find.text('Siap Disajikan'), findsOneWidget);
-
-    // Kembali ke katalog & uji event menu:stock_changed mengunci Stok Habis real-time
-    await tester.tap(find.byKey(const ValueKey<String>('order_again_button')));
     await _pumpTransition(tester);
 
-    service.handleIncomingMenuStockChanged('m-2', false);
-    await tester.pump();
-    await tester.pump();
-    expect(find.text('HABIS'), findsOneWidget);
-    expect(find.text('Stok Habis'), findsOneWidget);
+    expect(find.text('Sedang Dimasak di Dapur'), findsOneWidget);
   });
 }

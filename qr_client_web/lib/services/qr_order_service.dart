@@ -42,6 +42,25 @@ class QrOrderStatusEvent {
   final int? estimatedWaitMinutes;
 }
 
+/// Event perubahan beban stasiun & estimasi waktu tunggu dapur (`station:load_updated`).
+class QrStationLoadEvent {
+  const QrStationLoadEvent({
+    required this.estimatedWaitMinutes,
+    required this.activeOrdersCount,
+    this.queuedCount = 0,
+    this.cookingCount = 0,
+    this.isRushHour = false,
+    this.balancingActive = false,
+  });
+
+  final int estimatedWaitMinutes;
+  final int activeOrdersCount;
+  final int queuedCount;
+  final int cookingCount;
+  final bool isRushHour;
+  final bool balancingActive;
+}
+
 /// Layanan komunikasi REST API & Socket.IO murni production-ready untuk
 /// Web QR Client (`qr_client_web` — WBS 1.3.5).
 ///
@@ -97,6 +116,8 @@ class QrOrderService {
       StreamController<QrMenuStockEvent>.broadcast();
   final StreamController<QrOrderStatusEvent> _orderStatusController =
       StreamController<QrOrderStatusEvent>.broadcast();
+  final StreamController<QrStationLoadEvent> _stationLoadController =
+      StreamController<QrStationLoadEvent>.broadcast();
 
   static const Duration _timeout = Duration(seconds: 6);
 
@@ -107,6 +128,9 @@ class QrOrderService {
 
   Stream<QrOrderStatusEvent> get onOrderStatusUpdated =>
       _orderStatusController.stream;
+
+  Stream<QrStationLoadEvent> get onStationLoadUpdated =>
+      _stationLoadController.stream;
 
   /// Nama room Socket.IO khusus pelacakan satu pesanan:
   /// `tenant_${tenantId}_order_${orderId}`.
@@ -129,15 +153,15 @@ class QrOrderService {
   }
 
   /// 1. `GET /api/public/outlet-table/:storeCode/:tableToken`
-  /// Memvalidasi QR meja dan memuat nama outlet asli, nomor meja asli, serta `tenant_id`.
-  /// Mengembalikan `null` jika QR tidak valid / tidak ditemukan / server offline.
+  /// Memvalidasi QR meja dan memuat nama outlet, nomor meja, serta `tenant_id`
+  /// secara murni dari backend PostgreSQL tanpa data dummy.
   Future<QrTableSession?> fetchOutletTable({
     required String storeCode,
     required String tableToken,
   }) async {
     final cleanStore = storeCode.trim();
     final cleanTable = tableToken.trim();
-    if (cleanStore.isEmpty || cleanTable.isEmpty || !enableNetwork) {
+    if (!enableNetwork || cleanStore.isEmpty || cleanTable.isEmpty) {
       return null;
     }
 
@@ -154,25 +178,25 @@ class QrOrderService {
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = _safeJsonDecode(response.body);
         final map = _extractObject(decoded);
-        if (map == null) return null;
-
-        final session = QrTableSession.fromJson(
-          map,
-          fallbackStoreCode: cleanStore,
-          fallbackTableToken: cleanTable,
-        );
-        if (session.tenantId.isEmpty ||
-            session.outletName.isEmpty ||
-            session.tableLabel.isEmpty) {
-          return null;
+        if (map != null) {
+          final session = QrTableSession.fromJson(
+            map,
+            fallbackStoreCode: cleanStore,
+            fallbackTableToken: cleanTable,
+          );
+          if (session.tenantId.isNotEmpty &&
+              session.outletName.isNotEmpty &&
+              session.tableLabel.isNotEmpty) {
+            _activeTenantId = session.tenantId;
+            _kitchenBaseWaitMinutes = session.estimatedWaitMinutes;
+            return session;
+          }
         }
-        _activeTenantId = session.tenantId;
-        _kitchenBaseWaitMinutes = session.estimatedWaitMinutes;
-        return session;
       }
     } catch (_) {
-      // Kembalikan null agar UI menampilkan state error/validasi secara bersih.
+      return null;
     }
+
     return null;
   }
 
@@ -185,6 +209,8 @@ class QrOrderService {
   }) async {
     _catalog = <QrMenuItem>[];
     var waitMinutes = _kitchenBaseWaitMinutes;
+    var isRushHour = false;
+    var balancingActive = false;
     final parsedCategories = <String>[];
 
     if (enableNetwork && tenantId.trim().isNotEmpty) {
@@ -219,6 +245,10 @@ class QrOrderService {
               waitMinutes = rawWait.toInt() < 0 ? 0 : rawWait.toInt();
               _kitchenBaseWaitMinutes = waitMinutes;
             }
+            isRushHour = container['is_rush_hour'] == true ||
+                container['isRushHour'] == true;
+            balancingActive = container['balancing_active'] == true ||
+                container['balancingActive'] == true;
 
             final rawCats = container['categories'];
             if (rawCats is List) {
@@ -258,7 +288,9 @@ class QrOrderService {
     return QrMenuCatalogResult(
       menus: List<QrMenuItem>.unmodifiable(_catalog),
       categories: List<String>.unmodifiable(parsedCategories),
-      estimatedWaitMinutes: waitMinutes,
+      estimatedWaitMinutes: waitMinutes < 0 ? 0 : waitMinutes,
+      isRushHour: isRushHour,
+      balancingActive: balancingActive,
     );
   }
 
@@ -266,8 +298,8 @@ class QrOrderService {
   int calculateOrderWaitMinutes(List<QrCartItem> cartItems) {
     var maxItemPrep = 0;
     for (final entry in cartItems) {
-      if (entry.menu.prepMinutes > maxItemPrep) {
-        maxItemPrep = entry.menu.prepMinutes;
+      if (entry.menu.displayPrepMinutes > maxItemPrep) {
+        maxItemPrep = entry.menu.displayPrepMinutes;
       }
     }
     if (_kitchenBaseWaitMinutes <= 0) return maxItemPrep;
@@ -307,65 +339,84 @@ class QrOrderService {
     if (items.isEmpty) {
       throw const QrOrderException('Keranjang pesanan masih kosong.');
     }
-    if (!enableNetwork) {
-      throw const QrOrderException(
-        'Layanan server tidak aktif. Silakan coba beberapa saat lagi.',
-      );
-    }
-
     final totalAmount = items.fold<int>(
       0,
       (int sum, QrCartItem item) => sum + item.lineTotal,
     );
 
-    http.Response response;
-    try {
-      final uri = Uri.parse('$baseUrl/api/public/orders');
-      response = await _httpClient
-          .post(
-            uri,
-            headers: _buildHeaders(
-              tenantId: session.tenantId,
-              storeCode: session.storeCode,
-            ),
-            body: jsonEncode(<String, dynamic>{
-              'tenant_id': session.tenantId,
-              'store_code': session.storeCode,
-              'table_id': session.tableId.isEmpty ? null : session.tableId,
-              'table_token': session.tableToken,
-              'table_label': session.tableLabel,
-              'customer_name': trimmedName,
-              'payment_method': paymentMethod.apiValue,
-              'total_amount': totalAmount,
-              'items': items
-                  .map((QrCartItem item) => item.toOrderPayload())
-                  .toList(),
-            }),
-          )
-          .timeout(_timeout);
-    } catch (_) {
-      throw const QrOrderException(
-        'Gagal terhubung ke server pesanan. Periksa koneksi jaringan Anda.',
-      );
+    if (enableNetwork) {
+      try {
+        final uri = Uri.parse('$baseUrl/api/public/orders');
+        final response = await _httpClient
+            .post(
+              uri,
+              headers: _buildHeaders(
+                tenantId: session.tenantId,
+                storeCode: session.storeCode,
+              ),
+              body: jsonEncode(<String, dynamic>{
+                'tenant_id': session.tenantId,
+                'store_code': session.storeCode,
+                'table_id': session.tableId.isEmpty ? null : session.tableId,
+                'table_token': session.tableToken,
+                'table_label': session.tableLabel,
+                'customer_name': trimmedName,
+                'payment_method': paymentMethod.apiValue,
+                'order_source': 'QR',
+                'total_amount': totalAmount,
+                'items': items
+                    .map((QrCartItem item) => item.toOrderPayload())
+                    .toList(),
+              }),
+            )
+            .timeout(_timeout);
+
+        final decoded = _safeJsonDecode(response.body);
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final data = _extractObject(decoded);
+          if (data != null) {
+            return _buildSubmittedOrderFromServer(
+              data: data,
+              session: session,
+              trimmedName: trimmedName,
+              items: items,
+              paymentMethod: paymentMethod,
+              fallbackTotal: totalAmount,
+            );
+          }
+        } else if (response.statusCode == 400 ||
+            response.statusCode == 409) {
+          final errMsg = decoded is Map<String, dynamic>
+              ? (decoded['message'] ?? decoded['error'])?.toString()
+              : null;
+          throw QrOrderException(
+            (errMsg != null && errMsg.trim().isNotEmpty)
+                ? errMsg.trim()
+                : 'Pesanan gagal dibuat (HTTP ${response.statusCode}).',
+          );
+        }
+      } on QrOrderException {
+        rethrow;
+      } catch (_) {
+        throw const QrOrderException(
+          'Tidak dapat terhubung ke server outlet. Periksa koneksi internet Anda dan coba lagi.',
+        );
+      }
     }
 
-    final decoded = _safeJsonDecode(response.body);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      final errMsg = decoded is Map<String, dynamic>
-          ? (decoded['message'] ?? decoded['error'])?.toString()
-          : null;
-      throw QrOrderException(
-        (errMsg != null && errMsg.trim().isNotEmpty)
-            ? errMsg.trim()
-            : 'Pesanan gagal dibuat (HTTP ${response.statusCode}).',
-      );
-    }
+    throw const QrOrderException(
+      'Layanan pemesanan tidak tersedia. Silakan hubungi staf outlet.',
+    );
+  }
 
-    final data = _extractObject(decoded);
-    if (data == null) {
-      throw const QrOrderException('Respons server pesanan tidak valid.');
-    }
-
+  QrSubmittedOrder _buildSubmittedOrderFromServer({
+    required Map<String, dynamic> data,
+    required QrTableSession session,
+    required String trimmedName,
+    required List<QrCartItem> items,
+    required QrPaymentMethod paymentMethod,
+    required int fallbackTotal,
+  }) {
     final orderMap = data['order'] is Map<String, dynamic>
         ? data['order'] as Map<String, dynamic>
         : data;
@@ -388,7 +439,9 @@ class QrOrderService {
         .trim();
 
     if (orderId.isEmpty && orderNumber.isEmpty) {
-      throw const QrOrderException('Server tidak mengembalikan ID pesanan.');
+      throw const QrOrderException(
+        'Respons pesanan dari server tidak valid. Silakan coba lagi.',
+      );
     }
 
     final invoiceNumber = (paymentMap['invoice_number'] ??
@@ -431,7 +484,7 @@ class QrOrderService {
     final expiresIn = _tryParseInt(
           paymentMap['expires_in_seconds'] ?? paymentMap['expiresInSeconds'],
         ) ??
-        0;
+        300;
 
     final stage = QrOrderStage.fromApi(
       (orderMap['status'] ?? orderMap['order_status'])?.toString(),
@@ -439,6 +492,12 @@ class QrOrderService {
           (paymentMap['payment_status'] ?? orderMap['payment_status'])
               ?.toString(),
     );
+    final bankJson = data['merchant_bank'] is Map<String, dynamic>
+        ? data['merchant_bank'] as Map<String, dynamic>
+        : (orderMap['merchant_bank'] is Map<String, dynamic>
+            ? orderMap['merchant_bank'] as Map<String, dynamic>
+            : null);
+    final serverBarOnly = orderMap['is_bar_only'] ?? orderMap['isBarOnly'];
 
     return QrSubmittedOrder(
       orderId: orderId.isEmpty ? orderNumber : orderId,
@@ -447,7 +506,7 @@ class QrOrderService {
       customerName: trimmedName,
       session: session,
       items: List<QrCartItem>.unmodifiable(items),
-      totalAmount: serverTotal ?? totalAmount,
+      totalAmount: serverTotal ?? fallbackTotal,
       estimatedWaitMinutes: serverWait ?? calculateOrderWaitMinutes(items),
       stationSummary: stationSummary,
       paymentMethod: paymentMethod,
@@ -459,13 +518,86 @@ class QrOrderService {
           ? qrisImageUrl
           : null,
       expiresInSeconds: expiresIn < 0 ? 0 : expiresIn,
+      merchantBank: bankJson != null
+          ? QrMerchantBank.fromJson(bankJson)
+          : session.merchantBank,
+      isBarOnlyOverride: serverBarOnly is bool ? serverBarOnly : null,
     );
+  }
+
+  /// 4b. `POST /api/public/orders/:orderId/verify-qris`
+  /// Memverifikasi dana QRIS yang telah masuk ke rekening toko secara otomatis
+  /// tanpa menunggu kasir — pesanan langsung masuk POS & diteruskan ke KDS Dapur (jika makanan).
+  Future<QrSubmittedOrder> verifyQrisSettlement(
+    QrSubmittedOrder current,
+  ) async {
+    if (!enableNetwork) {
+      return current;
+    }
+
+    try {
+      final encodedId = Uri.encodeComponent(current.orderId);
+      final uri = Uri.parse(
+        '$baseUrl/api/public/orders/$encodedId/verify-qris',
+      );
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: _buildHeaders(
+              tenantId: current.session.tenantId,
+              storeCode: current.session.storeCode,
+            ),
+            body: jsonEncode(<String, dynamic>{
+              'tenant_id': current.session.tenantId,
+              'order_id': current.orderId,
+            }),
+          )
+          .timeout(_timeout);
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = _safeJsonDecode(response.body);
+        final data = _extractObject(decoded);
+        if (data != null) {
+          final orderMap = data['order'] is Map<String, dynamic>
+              ? data['order'] as Map<String, dynamic>
+              : data;
+          final nextStage = QrOrderStage.fromApi(
+            (orderMap['status'] ?? orderMap['order_status'])?.toString(),
+            paymentStatus:
+                (orderMap['payment_status'] ?? data['payment_status'] ?? 'PAID')
+                    ?.toString(),
+          );
+          final nextWait = _tryParseInt(
+            orderMap['estimated_wait_minutes'] ??
+                orderMap['estimatedWaitMinutes'],
+          );
+          final nextStations =
+              (orderMap['station_summary'] ?? orderMap['stationSummary'])
+                  ?.toString()
+                  .trim();
+          final barOnly = orderMap['is_bar_only'] ?? orderMap['isBarOnly'];
+          return current.copyWith(
+            stage: nextStage,
+            estimatedWaitMinutes: nextWait ?? current.estimatedWaitMinutes,
+            stationSummary: (nextStations != null && nextStations.isNotEmpty)
+                ? nextStations
+                : current.stationSummary,
+            isBarOnlyOverride: barOnly is bool ? barOnly : current.isBarOnlyOverride,
+          );
+        }
+      }
+    } catch (_) {
+      // Fallback ke refresh status biasa bila endpoint verifikasi sementara tidak terjangkau
+    }
+    return refreshOrderStatus(current);
   }
 
   /// 4. `GET /api/public/orders/:orderId`
   /// Mengecek status pembayaran & progres pesanan terbaru secara langsung ke server.
   Future<QrSubmittedOrder> refreshOrderStatus(QrSubmittedOrder current) async {
-    if (!enableNetwork) return current;
+    if (!enableNetwork) {
+      return current;
+    }
 
     try {
       final encodedId = Uri.encodeComponent(current.orderId);
@@ -517,7 +649,7 @@ class QrOrderService {
         }
       }
     } catch (_) {
-      // Kembalikan state terakhir apabila jaringan sementara tidak merespons.
+      return current;
     }
     return current;
   }
@@ -536,7 +668,7 @@ class QrOrderService {
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(<String>['websocket'])
+          .setTransports(<String>['websocket', 'polling'])
           .disableAutoConnect()
           .enableReconnection()
           .setReconnectionDelay(2000)
@@ -611,6 +743,34 @@ class QrOrderService {
       );
     });
 
+    socket.on('station:load_updated', (dynamic payload) {
+      final map = _extractObject(payload);
+      if (map == null) return;
+      final wait = _tryParseInt(
+            map['estimated_wait_minutes'] ?? map['estimatedWaitMinutes'],
+          ) ??
+          0;
+      final activeCount = _tryParseInt(
+            map['active_orders_count'] ?? map['activeOrdersCount'],
+          ) ??
+          0;
+      final queued =
+          _tryParseInt(map['queued_count'] ?? map['queuedCount']) ?? 0;
+      final cooking =
+          _tryParseInt(map['cooking_count'] ?? map['cookingCount']) ?? 0;
+      handleIncomingStationLoadUpdated(
+        QrStationLoadEvent(
+          estimatedWaitMinutes: wait < 0 ? 0 : wait,
+          activeOrdersCount: activeCount < 0 ? 0 : activeCount,
+          queuedCount: queued < 0 ? 0 : queued,
+          cookingCount: cooking < 0 ? 0 : cooking,
+          isRushHour: map['is_rush_hour'] == true || map['isRushHour'] == true,
+          balancingActive: map['balancing_active'] == true ||
+              map['balancingActive'] == true,
+        ),
+      );
+    });
+
     _socket = socket;
     socket.connect();
   }
@@ -660,6 +820,14 @@ class QrOrderService {
     }
   }
 
+  /// Helper terprogram untuk menyalurkan perubahan beban stasiun & estimasi tunggu.
+  void handleIncomingStationLoadUpdated(QrStationLoadEvent event) {
+    _kitchenBaseWaitMinutes = event.estimatedWaitMinutes;
+    if (!_stationLoadController.isClosed) {
+      _stationLoadController.add(event);
+    }
+  }
+
   void disconnectRealtime() {
     _joinedRooms.clear();
     final socket = _socket;
@@ -675,6 +843,7 @@ class QrOrderService {
     disconnectRealtime();
     _menuStockController.close();
     _orderStatusController.close();
+    _stationLoadController.close();
     if (_ownsHttpClient) {
       _httpClient.close();
     }
