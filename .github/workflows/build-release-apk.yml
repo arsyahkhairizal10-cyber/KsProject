@@ -32,17 +32,37 @@ jobs:
 
       - name: Build POS Kasir Release APK
         working-directory: pos_admin_tablet
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
         run: |
           flutter pub get
-          flutter build apk --release --android-skip-build-dependency-validation
+          CLEAN_URL="${BACKEND_URL%/}"
+          DART_DEFINES=""
+          if [ -n "$CLEAN_URL" ]; then
+            echo "Building POS APK with cloud backend: $CLEAN_URL"
+            DART_DEFINES="--dart-define=POS_API_BASE_URL=$CLEAN_URL"
+          else
+            echo "::warning::Secret BACKEND_URL belum diset — POS APK memakai default http://localhost:3000."
+          fi
+          flutter build apk --release --android-skip-build-dependency-validation $DART_DEFINES
           mkdir -p ../release_apks
           cp build/app/outputs/flutter-apk/app-release.apk ../release_apks/KITCHEN_SYNCH_POS_v1.0.apk
 
       - name: Build KDS Dapur Release APK
         working-directory: kds_kitchen_tablet
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
         run: |
           flutter pub get
-          flutter build apk --release --android-skip-build-dependency-validation
+          CLEAN_URL="${BACKEND_URL%/}"
+          DART_DEFINES=""
+          if [ -n "$CLEAN_URL" ]; then
+            echo "Building KDS APK with cloud backend: $CLEAN_URL"
+            DART_DEFINES="--dart-define=KDS_API_BASE_URL=$CLEAN_URL/api --dart-define=KDS_SOCKET_URL=$CLEAN_URL"
+          else
+            echo "::warning::Secret BACKEND_URL belum diset — KDS APK memakai default http://localhost:3000."
+          fi
+          flutter build apk --release --android-skip-build-dependency-validation $DART_DEFINES
           mkdir -p ../release_apks
           cp build/app/outputs/flutter-apk/app-release.apk ../release_apks/KITCHEN_SYNCH_KDS_v1.0.apk
 
