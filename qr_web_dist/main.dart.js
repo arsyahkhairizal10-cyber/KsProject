@@ -89320,7 +89320,7 @@ r=A.b([],t.Ql)
 q=A.qJ(!1,t.gw)
 p=A.qJ(!1,t.mJ)
 o=A.qJ(!1,t.YR)
-n=B.d.am("https://desert-commissions-romantic-allowed.trycloudflare.com")
+n=B.d.am("https://ksproject-production.up.railway.app")
 s=B.d.hP(n,"/")?B.d.S(n,0,n.length-1):n
 $.ac.h(0,B.VB)
 m=new A.a_X(A.b([],t.O))
