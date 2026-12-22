@@ -17,8 +17,13 @@ class PosSavedState {
 class PosSessionStore {
   static const String defaultBaseUrl = String.fromEnvironment(
     'POS_API_BASE_URL',
-    defaultValue: 'http://localhost:3000',
+    defaultValue: 'https://ksproject-production.up.railway.app',
   );
+
+  static bool _isLocalhostUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('://localhost') || lower.contains('://127.0.0.1');
+  }
 
   static const String _kTenantId = 'pos_tenant_id';
   static const String _kStoreCode = 'pos_store_code';
@@ -42,7 +47,15 @@ class PosSessionStore {
 
   static Future<PosSavedState> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final baseUrl = prefs.getString(_kBaseUrl) ?? defaultBaseUrl;
+    final savedUrl = prefs.getString(_kBaseUrl)?.trim() ?? '';
+    final String baseUrl;
+    if (savedUrl.isEmpty ||
+        (_isLocalhostUrl(savedUrl) && !_isLocalhostUrl(defaultBaseUrl))) {
+      baseUrl = defaultBaseUrl;
+      await prefs.setString(_kBaseUrl, defaultBaseUrl);
+    } else {
+      baseUrl = savedUrl;
+    }
     final tenantId = prefs.getString(_kTenantId) ?? '';
     final storeCode = prefs.getString(_kStoreCode) ?? '';
     final isLocked = prefs.getBool(_kPinLocked) ?? false;

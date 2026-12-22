@@ -15,7 +15,7 @@ class PosApiService {
   })  : baseUrl = baseUrl ??
             const String.fromEnvironment(
               'POS_API_BASE_URL',
-              defaultValue: 'http://localhost:3000',
+              defaultValue: 'https://ksproject-production.up.railway.app',
             ),
         enableNetwork = enableNetwork ??
             const bool.fromEnvironment(

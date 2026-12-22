@@ -93,7 +93,7 @@ jobs:
             **Cara Instal di Tablet / HP Android:**
             1. Unduh file `.apk` sesuai peran perangkat.
             2. Ketuk file `.apk`, izinkan *Install unknown apps*, lalu klik **Instal**.
-            3. Buka aplikasi → ketuk ikon `<->` di pojok kanan atas layar login → masukkan URL server backend (`http://<IP-Server>:3000` atau URL HTTPS backend) → login dengan Kode Toko & PIN 4 digit.
+            3. Buka aplikasi — langsung terhubung otomatis ke backend cloud (`https://ksproject-production.up.railway.app`) tanpa perlu laptop atau ganti IP. Login dengan Kode Toko & PIN 4 digit (atau daftar bisnis baru).
           files: |
             release_apks/KITCHEN_SYNCH_POS_v1.0.apk
             release_apks/KITCHEN_SYNCH_KDS_v1.0.apk

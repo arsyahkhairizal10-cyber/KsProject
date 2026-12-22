@@ -11,13 +11,18 @@ class ApiConfig {
 
   static const String defaultBaseUrl = String.fromEnvironment(
     'KDS_API_BASE_URL',
-    defaultValue: 'http://localhost:3000/api',
+    defaultValue: 'https://ksproject-production.up.railway.app/api',
   );
 
   static const String defaultSocketUrl = String.fromEnvironment(
     'KDS_SOCKET_URL',
-    defaultValue: 'http://localhost:3000',
+    defaultValue: 'https://ksproject-production.up.railway.app',
   );
+
+  static bool _isLocalhostUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('://localhost') || lower.contains('://127.0.0.1');
+  }
 
   static String _baseUrl = defaultBaseUrl;
   static String _socketUrl = defaultSocketUrl;
@@ -25,10 +30,10 @@ class ApiConfig {
   static String? _tenantId;
   static String? _storeCode;
 
-  /// Base URL REST API backend Node.js (default `http://localhost:3000/api`).
+  /// Base URL REST API backend Node.js (default cloud Railway HTTPS).
   static String get baseUrl => _baseUrl;
 
-  /// Base URL Socket.IO backend Node.js (default `http://localhost:3000`).
+  /// Base URL Socket.IO backend Node.js (default cloud Railway HTTPS).
   static String get socketUrl => _socketUrl;
 
   /// Token JWT aktif yang tersimpan di perangkat.
@@ -50,13 +55,22 @@ class ApiConfig {
   static Future<void> loadSavedConfig() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedBase = prefs.getString(_prefBaseUrl);
-      final savedSocket = prefs.getString(_prefSocketUrl);
-      if (savedBase != null && savedBase.trim().isNotEmpty) {
-        _baseUrl = _trimTrailingSlash(savedBase.trim());
+      final savedBase = prefs.getString(_prefBaseUrl)?.trim() ?? '';
+      final savedSocket = prefs.getString(_prefSocketUrl)?.trim() ?? '';
+      if (savedBase.isNotEmpty &&
+          !(_isLocalhostUrl(savedBase) && !_isLocalhostUrl(defaultBaseUrl))) {
+        _baseUrl = _trimTrailingSlash(savedBase);
+      } else {
+        _baseUrl = _trimTrailingSlash(defaultBaseUrl);
+        await prefs.setString(_prefBaseUrl, _baseUrl);
       }
-      if (savedSocket != null && savedSocket.trim().isNotEmpty) {
-        _socketUrl = _trimTrailingSlash(savedSocket.trim());
+      if (savedSocket.isNotEmpty &&
+          !(_isLocalhostUrl(savedSocket) &&
+              !_isLocalhostUrl(defaultSocketUrl))) {
+        _socketUrl = _trimTrailingSlash(savedSocket);
+      } else {
+        _socketUrl = _trimTrailingSlash(defaultSocketUrl);
+        await prefs.setString(_prefSocketUrl, _socketUrl);
       }
       _authToken = prefs.getString(prefToken);
       _tenantId = prefs.getString(prefTenantId);

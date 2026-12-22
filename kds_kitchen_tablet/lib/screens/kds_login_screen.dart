@@ -613,14 +613,16 @@ class _KdsLoginScreenState extends State<KdsLoginScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             const Text(
-              'Masukkan URL server backend (gunakan IP lokal Wi-Fi jika menjalankan APK di tablet Android, mis. http://192.168.1.10:3000).',
+              'URL backend cloud sudah terhubung otomatis. Ubah hanya jika ingin memakai server lain.',
               style: TextStyle(color: _textSecondary, fontSize: 12),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: ctrl,
               style: const TextStyle(color: _textPrimary, fontSize: 13),
-              decoration: _fieldDecoration('http://localhost:3000'),
+              decoration: _fieldDecoration(
+                'https://ksproject-production.up.railway.app',
+              ),
             ),
           ],
         ),

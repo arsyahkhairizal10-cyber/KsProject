@@ -74,7 +74,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
   String _adminStationFilter = 'Semua Stasiun';
 
   // === State Layar 4: Manajemen Meja & QR ===
-  String _qrClientBaseUrl = 'http://localhost:8083';
+  String _qrClientBaseUrl = 'https://kitchen-synch-qr-hazel.vercel.app';
 
   // === State Layar 5: Laporan Penjualan Harian ===
   DateTime _selectedReportDate = DateTime.now();
@@ -3066,7 +3066,7 @@ class _PosShellScreenState extends State<PosShellScreen> {
                 controller: hostCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Base URL Web QR Client',
-                  hintText: 'http://192.168.1.10:8083',
+                  hintText: 'https://kitchen-synch-qr-hazel.vercel.app',
                 ),
               ),
             ],
